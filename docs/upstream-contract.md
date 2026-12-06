@@ -3,9 +3,10 @@
 This document states **what this image depends on from upstream dsh** and how each dependency is
 enforced. There is exactly one executable gate: [`tests/smoke.sh`](../tests/smoke.sh), run by
 [`smoke.yml`](../.github/workflows/smoke.yml) on both architectures before anything is published.
-There is no separate static contract checker and no CI agent. The items below are verified through
-the behavior they produce inside a running container (login flow, fence responses, proxy behavior,
-plugin assets, telemetry default), which is stronger than grepping upstream for a symbol.
+The repository has no separate static contract checker and no CI agent. The items below are
+verified through the behavior they produce inside a running container (login flow, fence responses,
+proxy behavior, plugin assets, telemetry default), which is stronger than grepping upstream for a
+symbol.
 
 The table is also the **review checklist** a human works through when a release fails: an item whose
 behavior is no longer observable in the smoke output is the first thing to inspect.
@@ -102,8 +103,7 @@ The remote-access model depends on one invariant: **the proxy preserves the brow
 `Host`/`Origin`, and dsh admits the browser-visible authority through `--trusted-host`; the browser
 holds the session cookie.** If upstream evolves its security design in ways that attack that
 invariant, the response is a design negotiation (an upstream issue/PR or an image-side redesign),
-never a patch. The matrix below records how each anticipated tightening is detected and who owns
-the response. Review it whenever upstream ships a breaking release.
+never a patch. Review the rows below whenever upstream ships a breaking release.
 
 | Upstream tightening | Detection layer | Automated response | Resolution owner |
 |---|---|---|---|
@@ -130,8 +130,8 @@ Notes:
 - Detection coverage: every behavioral assertion the smoke suite makes today (302 login redirect /
   cookie 200 / direct 401 / untrusted-Host 403 / untrusted-Origin 403, payload post-processing,
   session survival, `no-store`) maps to a row above. If a future tightening affects behavior
-  outside these assertions, neither detection layer sees it. That is what the human review of this
-  matrix is for.
+  outside these assertions, neither detection layer sees it, which is why a human reviews this
+  matrix.
 
 ## Simplification triggers
 

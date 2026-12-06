@@ -1,22 +1,21 @@
 # Remote Access
 
 Serving the UI beyond the host's loopback is an explicit step: pick an exposure mode, then decide
-whether a host-side proxy terminates TLS in front of it. This page holds the exposure model, the
-DeepSeek account sign-in constraint, and working reverse-proxy configurations.
+whether a host-side proxy terminates TLS in front of it.
 
-By default the proxy is published on host loopback only (`127.0.0.1:3081`): the UI is reachable
-from the host itself and from a host-side reverse proxy, but not from other machines. Serving other
-devices is an explicit step; when you do, treat it like any network service:
+By default the proxy is published on host loopback only (`127.0.0.1:3081`), so the UI is reachable
+from the host itself and from a host-side reverse proxy, but not from other machines. When you do
+serve other devices, treat it like any network service:
 
-- **plain LAN publishing** (`"3081:3081"` / `PublishPort=3081:3081`): set
+- Plain LAN publishing (`"3081:3081"` / `PublishPort=3081:3081`): set
   `DSH_PUBLIC_URL=http://<host>:3081/`, **enable basic auth** (`DSH_PROXY_USER` /
   `DSH_PROXY_PASSWORD`), and keep the port behind the host firewall when unused. Anyone reaching
   `3081` can complete the login and control the agent;
-- **public HTTPS** (a host-side nginx in front, TLS at nginx): keep the container port on loopback
-  and see "Public deployment (nginx in front)" below. Basic auth stays mandatory, and nginx adds
-  rate limiting / banning;
-- **anything beyond that**: use an SSH tunnel instead (`http://localhost:3081`, not the LAN address
-  or the public name; DeepSeek account sign-in only works from a loopback origin, see below):
+- Public HTTPS (a host-side nginx in front, TLS at nginx): keep the container port on loopback and
+  see "Public deployment (nginx in front)" below. Basic auth stays mandatory, and nginx adds rate
+  limiting / banning;
+- Anything beyond that: use an SSH tunnel instead (`http://localhost:3081`, not the LAN address or
+  the public name; DeepSeek account sign-in only works from a loopback origin, see below):
 
 ```bash
 ssh -L 3081:127.0.0.1:3081 user@your-host
@@ -33,32 +32,32 @@ session cookie. There is no server-side cookie injection. **Basic auth
 non-loopback deployment (see [security.md](security.md)); `/api/remote.mux` is exempt and uses the
 session cookie because browsers do not reliably attach `Authorization` to WebSocket upgrades.
 
-The settings-document affordance is gated on the page authority: a loopback page (an SSH
-tunnel) creates its controller, and the plugin reports `hasDocument: false` so the button never
-renders; remote authorities do not create it. The plugin also serves the extracted images.
+The settings-document affordance is gated on the page authority: a loopback page (an SSH tunnel)
+creates its controller, and the plugin reports `hasDocument: false` so the button never renders;
+remote authorities do not create it. The plugin also serves the extracted images.
 
-**The settings-document button is hidden.** "Open config file" (Settings) has no headless
-fallback upstream and would spawn `xdg-open` into nothing in a container. The plugin makes
+The settings-document button is hidden. "Open config file" (Settings) has no headless fallback
+upstream and would spawn `xdg-open` into nothing in a container. The plugin makes
 `settings/describe` report `hasDocument: false`, so upstream's own UI never renders the button.
 Settings still live on the mounted volume under `~/.dsh`: upstream v0.1.7+ stores form values in
 the active profile's plugin configuration (`~/.dsh/profiles/<profile>/cordis.patch.yml`, e.g.
 `profiles/web/`) and imports the legacy `~/.dsh/settings.yaml` **once**, renaming it to
 `settings.yaml.imported`; provider credentials stay in `~/.dsh/.credentials.yaml`. That import
 runs only *after* the loader has settled, that is, after the start that found the file has already
-resolved its configuration. A hand-written `settings.yaml` therefore takes effect from the **next**
-`dsh` start, not the current one (on a fresh home with a single start, never). Read or edit
-them from the host, or inside the container (`docker exec dsh cat
+resolved its configuration. A hand-written `settings.yaml` therefore takes effect from the
+**next** `dsh` start, not the current one (on a fresh home with a single start, never). Read or
+edit them from the host, or inside the container (`docker exec dsh cat
 ~/.dsh/profiles/web/cordis.patch.yml`).
 
 ### DeepSeek account sign-in only works from a loopback browser origin
 
-"Sign in" failing is an upstream constraint, not a proxy misconfiguration, and the proxy cannot
-lift it. The account "Sign in" button runs an OAuth authorization-code flow with PKCE: the browser
-hands its own origin (`window.location.origin`) to dsh, dsh registers `/oauth/callback` and passes
-that origin to the platform as `redirect_uri`, and the browser is redirected there to finish.
-Upstream accepts only three shapes for that origin: `http://localhost:<port>`,
-`http://127.0.0.1:<port>` and `http://[::1]:<port>`. Anything else (a remote domain, an `https://`
-origin, a path-based proxy) is rejected before the platform is even contacted
+"Sign in" failing comes from an upstream constraint that the proxy cannot lift. The account
+"Sign in" button runs an OAuth authorization-code flow with PKCE: the browser hands its own origin
+(`window.location.origin`) to dsh, dsh registers `/oauth/callback` and passes that origin to the
+platform as `redirect_uri`, and the browser is redirected there to finish. Upstream accepts only
+three shapes for that origin: `http://localhost:<port>`, `http://127.0.0.1:<port>` and
+`http://[::1]:<port>`. Anything else (a remote domain, an `https://` origin, a path-based proxy) is
+rejected before the platform is even contacted
 (`packages/credentials/deepseek-account-platform/src/protocol.ts`, `loginOrigin()`). The observable
 symptom is a sign-in dialog that opens a tab and leaves it on `about:blank` while the popup stays
 empty.
@@ -78,7 +77,7 @@ against the live endpoint (no account, no consent screen involved):
 | `https://<your-domain>/oauth/callback` | rejected `50005` |
 | `http://<public-ip>:3081/oauth/callback` | rejected `50005` |
 
-So the accepted shape is *http + loopback host + explicit port*. That is the same policy upstream's
+The accepted shape is *http + loopback host + explicit port*. That is the same policy upstream's
 `loginOrigin()` encodes client-side, and it is why the proxy cannot substitute for the tunnel: the
 callback only has an effect where `localhost:<port>` actually reaches the container.
 
@@ -100,8 +99,7 @@ browser's whole network. Basic auth applies inside the tunnel too when
 `http://localhost:3081` and `http://<host>:3081` are different origins, so the session cookie is
 **not** shared: the public name keeps its own, un-signed-in session, and account surfaces
 (balance, bonuses, account-scoped models) only show data in the tunneled session. Signing in from a
-remote browser that cannot reach the host's loopback is not supported. That is the constraint, not
-a missing feature of this image.
+remote browser that cannot reach the host's loopback is not supported.
 
 Account sign-in and model access are independent: to use DeepSeek models without account features,
 set an API key on the Models page (or in `~/.dsh/.credentials.yaml`), which needs no loopback origin
@@ -110,18 +108,18 @@ and therefore works over any of the exposure modes above.
 Note the container needs outbound access to `platform.deepseek.com` too, because `auth_init` is a
 server-side request. That endpoint sits behind a WAF that filters by client, so a container forced
 through a proxy or an unusual egress path can fail sign-in with a *network* error before the
-platform ever sees the request; a `curl` probe from inside the container reproduces it as an
-HTML `429 Request Blocked` page with curl's default User-Agent and `HTTP 200` with a browser
+platform ever sees the request; a `curl` probe from inside the container reproduces it as an HTML
+`429 Request Blocked` page with curl's default User-Agent and `HTTP 200` with a browser
 User-Agent. If sign-in fails while the platform is otherwise reachable, check which side is failing
 before assuming the loopback constraint.
 
 ### External reverse proxy with TLS (WAN)
 
 `3081` is plain HTTP, so for anything beyond the LAN, terminate TLS in front of the container with
-an authenticated reverse proxy (nginx, Caddy, Traefik, ...). The proxy config matters. Two common
-mistakes silently break the Web UI's event streams while the page itself still loads:
+an authenticated reverse proxy (nginx, Caddy, Traefik, ...). Two common mistakes silently break the
+Web UI's event streams while the page itself still loads:
 
-- **Missing WebSocket upgrade headers.** The UI streams agent events over WebSocket
+- Missing WebSocket upgrade headers. The UI streams agent events over WebSocket
   (`/api/remote.mux`). Without `Upgrade`/`Connection` the handshake is answered with a plain
   `404 Not Found` (older dsh tags answered `426 Upgrade Required`), and proxies that strip these
   hop-by-hop headers (nginx's default) kill the streams outright. The page itself still loads and
@@ -130,14 +128,14 @@ mistakes silently break the Web UI's event streams while the page itself still l
   tool spinners, job progress and approval prompts never update until a manual refresh. Measured
   through a naive nginx in front of the container: `GET /` → `200`, `GET /api/remote.mux` → `404`,
   and 0 % of a 15 s probe window had a live event socket.
-- **Buffering + short idle timeouts.** dsh sends a WebSocket ping every 2 s, so a proxy that idles
+- Buffering and short idle timeouts. dsh sends a WebSocket ping every 2 s, so a proxy that idles
   streams out after 60 s (nginx's default `proxy_read_timeout 60s`) is already too aggressive:
   a stream that sits quiet (agent thinking, no output) can still be cut, and an idle timeout
-  *shorter* than the heartbeat cuts every connection in a loop. Measured with `proxy_read_timeout 1s`:
-  7 disconnects in 15 s and ≈23 % of the time with no live socket. The UI intermittently freezes
-  for the reconnect window (0.5-10 s backoff), and the container log fills with periodic
-  `aborting with incomplete response ... context canceled` errors. Disable response buffering and
-  raise the timeouts well above the heartbeat (`proxy_read_timeout 3600s`).
+  *shorter* than the heartbeat cuts every connection in a loop. Measured with
+  `proxy_read_timeout 1s`: 7 disconnects in 15 s and ≈23 % of the time with no live socket. The UI
+  intermittently freezes for the reconnect window (0.5-10 s backoff), and the container log fills
+  with periodic `aborting with incomplete response ... context canceled` errors. Disable response
+  buffering and raise the timeouts well above the heartbeat (`proxy_read_timeout 3600s`).
 
 A minimal nginx example that works:
 
@@ -191,19 +189,19 @@ talking through a too-short read timeout, not to a broken container.
 ### Public deployment (nginx in front)
 
 Serving dsh over the public internet means exposing an agent that executes arbitrary commands
-behind one authentication factor. Treat this checklist seriously:
+behind one authentication factor:
 
-- **Keep the container port on loopback.** With `127.0.0.1:3081:3081` (the examples' default) the
-  only path in is nginx; with `3081:3081` scanners can hit the plain-HTTP Caddy directly and skip
-  your TLS layer entirely.
-- **Basic auth stays on** (`DSH_PROXY_USER`/`DSH_PROXY_PASSWORD`). nginx has no auth in this
-  topology, so Caddy's prompt is the single authentication factor. Use a long random password
-  (20+ chars): Caddy has no rate limiting, so password entropy is what stops online brute force.
-- **Rate-limit and ban at nginx.** Brute force shows up as 401s in the nginx access log. A
-  fail2ban jail matching those (`maxretry=5`, `findtime=10m`) or a `limit_req` zone shuts it down.
-- **The nginx → container hop** is plain HTTP on host loopback. That is fine when nginx runs on the
+- Keep the container port on loopback. With `127.0.0.1:3081:3081` (the examples' default) the only
+  path in is nginx; with `3081:3081` scanners can hit the plain-HTTP Caddy directly and skip your
+  TLS layer entirely.
+- Basic auth stays on (`DSH_PROXY_USER`/`DSH_PROXY_PASSWORD`). nginx has no auth in this topology,
+  so Caddy's prompt is the single authentication factor. Use a long random password (20+ chars):
+  Caddy has no rate limiting, so password entropy is what stops online brute force.
+- Rate-limit and ban at nginx. Brute force shows up as 401s in the nginx access log. A fail2ban
+  jail matching those (`maxretry=5`, `findtime=10m`) or a `limit_req` zone shuts it down.
+- The nginx → container hop is plain HTTP on host loopback. That is fine when nginx runs on the
   same host; across machines it must be encrypted or on a private network.
-- **Consider mTLS** (`ssl_verify_client on` + client certs on your devices) or a VPN
+- Consider mTLS (`ssl_verify_client on` + client certs on your devices) or a VPN
   (WireGuard/Tailscale). For a single-user deployment both are strictly stronger than a password
   factor on the public internet.
 

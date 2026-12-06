@@ -62,9 +62,9 @@ just --list                    # justfile parses
 The three post-processing steps rewrite upstream client artifacts, and dsh serves several of them
 concatenated into one response, so static checks are not enough. The payload has to boot in a real
 browser. Upstream carries Playwright as a devDependency of `packages/experimental/inspector`, so the
-browser engine comes from the install itself — but Chromium's system libraries do not, and
-`--with-deps` can only add them with root. Run the processed tree as an **isolated second instance**
-so the live one keeps serving the image's artifacts:
+browser engine comes from the install itself, while Chromium's system libraries do not, and
+`--with-deps` can only add them with root. Run the processed tree as an isolated second instance so
+the live one keeps serving the image's artifacts:
 
 ```sh
 cp -a /opt/deepseek-harness /tmp/dsh-min                       # private copy of the install
@@ -76,11 +76,11 @@ node --disable-warning=ExperimentalWarning --experimental-strip-types \
   /opt/dsh-container-plugin/scripts/refresh-build-record.mjs /tmp/dsh-min
 
 # isolated instance from the copy: own HOME/DSH_HOME, own launch-token dir via the overlay's
-# `config.runtimeDir` (see container/plugin/overlay.yml) — never the live /tmp/dsh-caddy
+# `config.runtimeDir` (see container/plugin/overlay.yml), never the live /tmp/dsh-caddy
 node /tmp/dsh-min/apps/cli/lib/bin.js --patch /tmp/min-overlay.yml --profile web \
   --port 3092 --no-open
 
-# browser: the Playwright already vendored in the install — resolve the version instead of pinning
+# browser: the Playwright already vendored in the install. Resolve the version instead of pinning
 # it, because the store directory changes whenever upstream bumps the devDependency. Two constraints
 # come from this image: the system libraries are missing, so `--with-deps` needs the NOPASSWD sudo
 # the image grants; and `~/.cache` is the data volume, so download to /tmp instead. Point every
@@ -92,30 +92,29 @@ sudo env PLAYWRIGHT_BROWSERS_PATH=/tmp/ms-playwright node "$PW/cli.js" install -
 Both halves are disposable: `apt` writes the libraries to the container's writable layer and the
 browsers land in `/tmp`, so a recreated container has neither (re-run the command). Without `sudo`,
 `--with-deps` skips the apt step, Chromium downloads anyway, and every launch then dies on
-`libatk-1.0.so.0` — the failure mode that leaves hundreds of megabytes of unusable browser cache
+`libatk-1.0.so.0`, the failure mode that leaves hundreds of megabytes of unusable browser cache
 behind.
 
-What must hold on the processed tree: zero console/page errors, **every** `__DSH_BOOT__.entries`
+What must hold on the processed tree: zero console/page errors, every `__DSH_BOOT__.entries`
 entry activated (a partial boot logs `web boot: N entries did not activate`), the settings panel
 opening (the plugin hides the document button; no `__DSH_TRANSPORT__` row is injected), and the
-extracted `/container-assets/*.png` files fetching and decoding. A payload can pass `node --check` and the
-loader-registration self-check and still fail here: identifier-renaming minification did exactly
-that (58 of 65 entries failed, because concatenated artifacts share one script scope and renamed
-helpers collide across files; see `container/plugin/scripts/minify-client.mjs`).
+extracted `/container-assets/*.png` files fetching and decoding. A payload can pass `node --check`
+and the loader-registration self-check and still fail here: identifier-renaming minification did
+exactly that (58 of 65 entries failed, because concatenated artifacts share one script scope and
+renamed helpers collide across files; see `container/plugin/scripts/minify-client.mjs`).
 
 ## CI lanes
 
 Two gates, defined once each and reused everywhere:
 
-- **light** (`ci.yml` / `light`): `tests/validate-static.sh` + `tests/validate-workflows.sh`.
-  Runs on every push to `main`, every pull request, and as part of every publish. It never builds
-  an image.
-- **heavy** (`smoke.yml`): builds or pulls both architectures and runs `tests/smoke.sh` on each.
-  Runs on `main` pushes only when the diff touches the runtime surface (`Containerfile`,
-  `container/**`, `tests/smoke.sh`, `.github/workflows/smoke.yml`), and on every publish. A diff
-  that cannot be computed forces the heavy gate; PRs never run it. The workflow validates that the
-  two image inputs are both empty (build) or both immutable `@sha256:` references (pull) before any
-  runner starts building; there is no single-architecture mode.
+- light (`ci.yml` / `light`): `tests/validate-static.sh` + `tests/validate-workflows.sh`. Runs on
+  every push to `main`, every pull request, and as part of every publish. It never builds an image.
+- heavy (`smoke.yml`): builds or pulls both architectures and runs `tests/smoke.sh` on each. Runs on
+  `main` pushes only when the diff touches the runtime surface (`Containerfile`, `container/**`,
+  `tests/smoke.sh`, `.github/workflows/smoke.yml`), and on every publish. A diff that cannot be
+  computed forces the heavy gate; PRs never run it. The workflow validates that the two image
+  inputs are both empty (build) or both immutable `@sha256:` references (pull) before any runner
+  starts building; there is no single-architecture mode.
 
 All workflows pin `ubuntu-24.04` (arm64: `ubuntu-24.04-arm`) instead of `ubuntu-latest`, so a
 release gate cannot change operating system under an in-flight release while GitHub migrates the

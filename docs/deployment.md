@@ -1,11 +1,11 @@
 # Deployment & Maintenance
 
-This guide covers running the dsh container on your own host (Docker or Podman, Linux preferred;
-the Compose example also works on Docker Desktop for macOS/Windows).
+This guide covers running the dsh container on your own host: Docker or Podman, Linux preferred.
+The Compose example also works on Docker Desktop for macOS and Windows.
 
 ## 1. Prerequisites
 
-- Linux host (Docker Engine ≥ 24, or Podman ≥ 5.x for the Quadlet example — on 4.4.x every
+- Linux host (Docker Engine ≥ 24, or Podman ≥ 5.x for the Quadlet example; on 4.4.x every
   native key that needs 5.x has to become its `PodmanArgs=--security-opt ...` equivalent), or
   Docker Desktop for the Compose example
 - Access to `ghcr.io`
@@ -23,16 +23,16 @@ docker compose logs dsh | grep 'dsh web:'
 
 Open `http://127.0.0.1:3081/` and follow the Web UI wizard to configure a model (API key) and pick
 a working directory under `/home/dsh` (dsh creates folders there as needed). There is no separate
-login form: the first visit is redirected to dsh's launch token, dsh sets an
-`HttpOnly; SameSite=Strict` session cookie, and the browser holds it. The network edge can still
-require basic auth (`DSH_PROXY_USER`/`DSH_PROXY_PASSWORD`); see [security.md](security.md).
+login form. The first visit is redirected to dsh's launch token, dsh sets an `HttpOnly;
+SameSite=Strict` session cookie, and the browser holds it. The network edge can still require basic
+auth (`DSH_PROXY_USER`/`DSH_PROXY_PASSWORD`); see [security.md](security.md).
 
 Images are published by `dsh-v*` release tags that match upstream dsh tags; `:latest` points to
 the most recent release.
 
 - `compose.yaml` publishes the proxy on host loopback (`ports: ["127.0.0.1:3081:3081"]`), so it is
   reachable from the host itself and from a host-side reverse proxy, but not from other machines.
-  Inside the container, **Caddy** listens on `0.0.0.0:3081`, preserves the browser `Host`/`Origin`,
+  Inside the container, Caddy listens on `0.0.0.0:3081`, preserves the browser `Host`/`Origin`,
   and forwards to dsh on `127.0.0.1:3080`. dsh's `/api` fence accepts loopback and the authorities
   named by `DSH_TRUSTED_HOST` (the image derives it from `DSH_PUBLIC_URL`); Caddy rejects any other
   Host with `403`. For LAN/public, set `DSH_PUBLIC_URL` to the browser-facing URL, add
@@ -41,22 +41,22 @@ the most recent release.
   - plain LAN publishing: change the mapping to `"3081:3081"` (basic auth is mandatory once the
     port leaves loopback; see security.md);
   - container-only (not reachable from the host): just don't publish the port.
-- Data persistence: the `dsh-home` volume is mounted on the **whole `/home/dsh` directory**.
-  The volume holds only data: `~/.dsh` (profiles / sessions / plugins / credentials), writable
-  caches (`~/.cargo` registry, uv data, pnpm store), dotfiles, and anything the user installs
-  under `$HOME`. All of it survives image upgrades. The toolchain is image-owned: uv, pnpm, and
-  the Rust toolchain live in the system layer (`/usr/local/bin`, `/opt/rust`) and are upgraded
-  together with the image. The one writable exception is rustup's home `/opt/rust/rustup`, which
-  rustup needs to write at runtime; it is built `dsh`-owned and the entrypoint repairs its
-  ownership on every start. A volume can therefore never shadow a newer image's tools. The dsh
+- Data persistence: the `dsh-home` volume is mounted on the whole `/home/dsh` directory. The volume
+  holds data only: `~/.dsh` (profiles / sessions / plugins / credentials), writable caches
+  (`~/.cargo` registry, uv data, pnpm store), dotfiles, and anything the user installs under
+  `$HOME`. All of it survives image upgrades. The toolchain belongs to the image: uv, pnpm, and the
+  Rust toolchain live in the system layer (`/usr/local/bin`, `/opt/rust`) and are upgraded together
+  with the image. The one writable exception is rustup's home `/opt/rust/rustup`, which rustup
+  needs to write at runtime; the image builds it `dsh`-owned and the entrypoint repairs its
+  ownership on every start. A volume can therefore never shadow a newer image's tools. dsh's
   source tree and built artifacts live in `/opt/deepseek-harness`, so an empty or fresh `/home/dsh`
   volume never hides dsh. To access user files directly from the host, switch the volume to a bind
-  mount at `/home/dsh` and keep it owned by uid 1000; on SELinux hosts keep `:Z` in that
-  bind-mount definition. Because all tools are image-owned, an empty bind mount loses nothing and
-  no seeding step is needed. dsh/agent temporary files default to `~/.dsh/tmp` (`TMPDIR`), so
-  scratch files also survive container recreation and can be cleared with `rm -rf ~/.dsh/tmp/*`.
-  `/tmp` itself stays ephemeral: the launch token, Caddyfile, `dsh-web` PID file and the
-  `XDG_RUNTIME_DIR` fallback are deliberately not persisted.
+  mount at `/home/dsh` and keep it owned by uid 1000; on SELinux hosts keep `:Z` in that bind-mount
+  definition. Because all tools are image-owned, an empty bind mount loses nothing and no seeding
+  step is needed. dsh/agent temporary files default to `~/.dsh/tmp` (`TMPDIR`), so scratch files
+  also survive container recreation and can be cleared with `rm -rf ~/.dsh/tmp/*`. `/tmp` itself
+  stays ephemeral: the launch token, Caddyfile, `dsh-web` PID file and the `XDG_RUNTIME_DIR`
+  fallback are deliberately not persisted.
 
 ## 3. Podman Quadlet deployment (recommended)
 
@@ -82,30 +82,30 @@ redirected to dsh's launch token, and the browser keeps the session cookie from 
 ## 4. Updating dsh and the image
 
 dsh is built into the image at `/opt/deepseek-harness` and there is no runtime npm auto-update.
-To run a different dsh version, publish/use an image built from that upstream tag. The build
+To run a different dsh version, publish or use an image built from that upstream tag. The build
 accepts any tag you pass, but only the newest upstream tag is verified by the smoke gate: tags
 older than `dsh-v0.2.1-alpha.3` are unverified, and `alpha.1`/`alpha.2` lose settings over
-non-loopback access:
+non-loopback access.
 
-**Upgrading from v0.2.x images:** those images npm-installed dsh into the persisted volume
-(`~/.local`). The stale copy is inert because PATH is image-first, so the image-provided dsh
-always wins, but it wastes space and is confusing. Remove it manually with the commands in
+Upgrading from v0.2.x images: those images npm-installed dsh into the persisted volume
+(`~/.local`). PATH is image-first, so the image-provided dsh always wins and the stale copy is
+inert, but it still wastes space and is confusing. Remove it manually with the commands in
 [releasing.md](releasing.md) § Upgrading data volumes to the image-owned toolchain. Toolchain
 copies seeded into volumes by even older images are likewise inert (PATH prefers the image-owned
-binaries); remove them the same way to reclaim space. After upgrading and
-restarting the container, verify with `docker exec dsh dsh --version` (or `podman exec dsh dsh
---version`); it must print the version matching the image tag. To inspect an image's provenance
-stamp: `docker exec dsh cat /etc/dsh-container/provenance.json`.
+binaries); remove them the same way to reclaim space. After upgrading and restarting the
+container, verify with `docker exec dsh dsh --version` (or `podman exec dsh dsh --version`); it
+must print the version matching the image tag. To inspect an image's provenance stamp:
+`docker exec dsh cat /etc/dsh-container/provenance.json`.
 
-**Volume migration is one-way.** A release may migrate data under `~/.dsh` **forward**:
-session-log format, settings/preset storage, provider configuration. The upstream release notes
-quoted on each Release page are the authority on what a version changes. Do not roll the image
-back to an older `dsh-v*` tag after upgrading a volume.
+Volume migration is one-way. A release may migrate data under `~/.dsh` **forward**: session-log
+format, settings/preset storage, provider configuration. The upstream release notes quoted on each
+Release page are the authority on what a version changes. Do not roll the image back to an older
+`dsh-v*` tag after upgrading a volume.
 
-- **Quadlet** already sets `Pull=newer` (pulls on restart when a newer remote image exists) and
+- Quadlet already sets `Pull=newer` (pulls on restart when a newer remote image exists) and
   `AutoUpdate=registry`; combine with `systemctl enable --now podman-auto-update.timer` to
   periodically pull new images and restart the container.
-- **Compose**: `docker compose pull && docker compose up -d` achieves the same manually.
+- Compose: `docker compose pull && docker compose up -d` achieves the same manually.
 
 ### 4.1 Restart dsh web without restarting the container
 

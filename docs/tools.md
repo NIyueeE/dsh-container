@@ -1,10 +1,10 @@
 # Tools & Installation
 
 What the image bakes into the system layer, what persists on the data volume, and how to add more
-of either without losing it on the next container recreation.
+of either without losing it when the container is recreated.
 
-The image bakes the tools an agent reaches for every day into the system layer, so a fresh
-container never spends its first minutes downloading them:
+The image bakes the tools an agent uses every day into the system layer, so a fresh container does
+not spend its first minutes downloading them:
 
 | Group | Contents |
 |---|---|
@@ -20,17 +20,17 @@ container never spends its first minutes downloading them:
 | Dev tooling | `just` (the repository's `justfile` recipes work inside the container, including `just build` via nested podman), `shellcheck` (the repository's lint gate runs in-container too) |
 | YAML / JSON | `yq`, installed with `uv tool install` (see below), not via apt |
 
-`tcpdump`, `iftop` and `mtr` are deliberately **not** installed: the container runs without
-`CAP_NET_RAW` (`CapEff` is `cap_net_admin,cap_sys_admin`), so the capture sockets cannot be opened
-and shipping them would only suggest they work. Add the capability on the host runtime if you need
-packet capture inside the container.
+`tcpdump`, `iftop` and `mtr` are deliberately **not** installed. The container runs without
+`CAP_NET_RAW` (`CapEff` is `cap_net_admin,cap_sys_admin`), so it cannot open capture sockets, and
+shipping the tools would only suggest that they work. If you need packet capture inside the
+container, add the capability on the host runtime.
 
 ### Installing tools that persist
 
-Anything installed **at runtime** with `sudo apt install` lands in the container's writable layer
-and is **lost when the container is recreated** (`--force-recreate`, image upgrade, Quadlet
-`AutoUpdate`); it survives an in-place `docker restart` only. Install paths that persist instead
-(they live on the `/home/dsh` volume):
+Anything installed **at runtime** with `sudo apt install` lands in the container's writable layer.
+It is **lost when the container is recreated** (`--force-recreate`, image upgrade, Quadlet
+`AutoUpdate`) and survives an in-place `docker restart` only. Install paths that persist instead
+live on the `/home/dsh` volume:
 
 | Path | Lands in | On `PATH` |
 |---|---|---|
@@ -39,19 +39,19 @@ and is **lost when the container is recreated** (`--force-recreate`, image upgra
 | `uv pip` / uv-managed pythons | `~/.local` | yes |
 | `npm -g` | `~/.local` (`NPM_CONFIG_PREFIX`) | yes |
 | `pnpm add -g` | `~/.local/share/pnpm` (`PNPM_HOME`) + executables in `$PNPM_HOME/bin` | yes |
-| `python3 -m pip install` | blocked by PEP 668; use `uv pip` | — |
+| `python3 -m pip install` | blocked by PEP 668; use `uv pip` | no |
 
-`rustup component add` writes the system layer and does not survive recreation; the frequently
-used components (`rustfmt`, `clippy`) are preinstalled. If you need a permanent apt-level tool,
-extend the image with a small child `Containerfile`
-(`FROM ghcr.io/niyueee/dsh-container:latest`) and pin that image in the examples.
+`rustup component add` writes the system layer and does not survive recreation. The frequently
+used components (`rustfmt`, `clippy`) are preinstalled. For a permanent apt-level tool, extend the
+image with a small child `Containerfile` (`FROM ghcr.io/niyueee/dsh-container:latest`) and pin that
+image in the examples.
 
 `yq` is the one tool installed through `uv tool install` at build time, into the image-owned
-`/opt/uv-tools` (`/usr/local/bin/yq`, plus `tomlq`/`xq`). Three things are worth knowing:
+`/opt/uv-tools` (`/usr/local/bin/yq`, plus `tomlq`/`xq`). Three details:
 
 - It is the **Python `yq`** (kislyuk's, 4.x), not Mike Farah's Go `yq`. The two have different
   syntax, and Debian 13's apt only packages this one. It shells out to `/usr/bin/jq` for JSON
-  processing, so `jq` is a runtime dependency (the image installs it) and `yq --version` prints a
+  processing, so `jq` is a runtime dependency (the image installs it), and `yq --version` prints a
   second line with jq's version.
 - It upgrades **with the image**, and `uv tool upgrade yq` deliberately fails inside the container
   (`/opt/uv-tools` is root-owned). This matches the image-owned toolchain model, where tools are
@@ -65,8 +65,8 @@ mismatch, run `sudo apt-get update` before retrying.
 
 ### Global agent instructions
 
-dsh loads two **user-global** instruction files before any project file, on the first request of a
-session (and reconciles them on later file activity and on session resume):
+dsh loads two **user-global** instruction files before any project file on the first request of a
+session, and reconciles them on later file activity and on session resume:
 
 | Order | Path | Overridden by env |
 |---|---|---|
@@ -75,8 +75,8 @@ session (and reconciles them on later file activity and on session resume):
 
 Both live on the `/home/dsh` volume, so they survive image upgrades. The two form a single
 candidate group: identical content (after trimming) is rendered once, and the `~/.dsh` file wins.
-The rendered baseline is capped (64 KiB in the `web` profile); over budget, broader files are
-dropped before the most specific file is truncated, with a visible notice naming what was omitted.
+The rendered baseline is capped (64 KiB in the `web` profile). Over budget, broader files are
+dropped before the most specific file is truncated, and a visible notice names what was omitted.
 
 The image deliberately ships **no** default there. Pre-seeding a global instruction file would
 silently change every agent's behavior and could never be updated without either overwriting your

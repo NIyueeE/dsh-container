@@ -28,8 +28,8 @@ older tag whose image tag was lost can still be rebuilt through the manual repai
 
 ## Publish workflow (`.github/workflows/publish.yml`)
 
-A release **is** a tag push: `on: push: tags: ['dsh-v*']` is the only automatic trigger. Pushing the
-tag is the manual path; the watcher below pushes it for you when a new upstream tag appears. The
+A release is a tag push: `on: push: tags: ['dsh-v*']` is the only automatic trigger. Pushing the tag
+is the manual path; the watcher below pushes it for you when a new upstream tag appears. The
 workflow also accepts a manual `workflow_dispatch` with a `tag` input, which rebuilds an
 already-published tag instead of publishing a new release (see
 [Repairing a published image tag](#repairing-a-published-image-tag)).
@@ -84,9 +84,9 @@ The Release page body is composed at publish time by the `release` job and conta
 2. GitHub's auto-generated commit list for this repository (`generate_release_notes`).
 
 The upstream notes are the authority on per-version migrations (session-log format, settings/preset
-storage, provider configuration). This repository deliberately does not restate them per release,
-and does not repeat this image's own upgrade guidance on every Release page. That guidance is
-durable documentation instead: [deployment.md](deployment.md) § 4 (the one-way volume rule) and
+storage, provider configuration), so this repository does not restate them per release, and keeps
+this image's own upgrade guidance in durable documentation instead:
+[deployment.md](deployment.md) § 4 (the one-way volume rule) and
 [§ Upgrading data volumes to the image-owned toolchain](#upgrading-data-volumes-to-the-image-owned-toolchain)
 below (the pre-toolchain-layout cleanup commands).
 
@@ -114,8 +114,8 @@ For local/manual builds, pin directly with `--build-arg DSH_TAG=dsh-v0.2.1-rc.2`
 
 ## Tracking upstream releases
 
-There is no version pin in this repository to bump: pushing the matching upstream tag here **is**
-the release. One scheduled watcher keeps the tags in sync (plus Dependabot for action pins; the
+There is no version pin in this repository to bump: pushing the matching upstream tag here is the
+release. One scheduled watcher keeps the tags in sync (plus Dependabot for action pins; the
 moving base-image tag is intentional):
 
 ### Upstream tag watcher (`.github/workflows/upstream-tag.yml`)
@@ -130,17 +130,17 @@ Actions' `schedule` is best-effort queueing: measured runs
 landed 4-9 h late, so a single daily run could take ~30 h to notice a new upstream tag; eight runs
 a day cap the worst case at ~7-12 h.
 
-- **upstream ahead** → opens one tracker issue ("New upstream dsh release available: …") with the
-  release-notes link, the upstream diff, and the manual `git tag` / `git push` commands. When
-  `RELEASE_PAT` is configured it also creates that tag at the tip of `main` and pushes it, which is
-  what starts the publish pipeline, unless the tag already failed a publish within the last 24
-  hours, in which case the watcher stays quiet (that backoff stops a broken tag from rebuilding
-  every 3 hours);
-- **tags equal** → tracker issues whose tag now has a GitHub Release are closed. The same run does a
-  **release health check** on the newest tag: no Release ⇒ it opens/keeps "Release pipeline not
-  published: `<tag>`" with the latest `publish.yml` run link and the `gh run download` commands.
-  Runs triggered by a tag push skip the check (a publish takes ~25 minutes and would otherwise look
-  like a failure); the 3-hourly schedule picks it up.
+- When upstream is ahead, the watcher opens one tracker issue ("New upstream dsh release
+  available: …") with the release-notes link, the upstream diff, and the manual `git tag` / `git
+  push` commands. When `RELEASE_PAT` is configured it also creates that tag at the tip of `main`
+  and pushes it, which is what starts the publish pipeline, unless the tag already failed a publish
+  within the last 24 hours, in which case the watcher stays quiet (that backoff stops a broken tag
+  from rebuilding every 3 hours);
+- When the tags are equal, tracker issues whose tag now has a GitHub Release are closed. The same
+  run does a release health check on the newest tag: if there is no Release, it opens or keeps
+  "Release pipeline not published: `<tag>`" with the latest `publish.yml` run link and the `gh run
+  download` commands. Runs triggered by a tag push skip the check (a publish takes ~25 minutes and
+  would otherwise look like a failure); the 3-hourly schedule picks it up.
 
 The upstream repository can be overridden with the `DSH_UPSTREAM_REPO` repository variable
 (default `deepseek-ai/deepseek-harness`); the publish workflow uses it for the Release notes too.
@@ -160,7 +160,7 @@ on demand.
 Every smoke run uploads `smoke-diagnostic-amd64` / `smoke-diagnostic-arm64` (JSON + Markdown + the
 full log, 14 days) and appends the Markdown to the job summary. The JSON carries the failing check
 id, its message, per-check timings, the last 60 log lines of each container, and a reproduce command.
-Unexpected command failures (not only explicit assertions) go through the same diagnostic path.
+Command failures that no assertion named reach the same diagnostic path.
 A failed publish downloads the two artifacts into separate directories (never merged), so both
 architectures' failed checks appear in the one tracker-issue status comment.
 
@@ -188,7 +188,7 @@ The watcher's 24-hour backoff only affects its own automatic re-tagging; a manua
 
 ### Repairing a published image tag
 
-A GHCR image tag can be lost while its git tag and GitHub Release stay intact — for example when a
+A GHCR image tag can be lost while its git tag and GitHub Release stay intact, for example when a
 registry cleanup deletes the per-platform manifests of a multi-arch index. The release can be rebuilt
 from the same upstream commit through the workflow's manual dispatch:
 
@@ -207,8 +207,8 @@ A dispatch run differs from a tag push on purpose:
   delete the git tag.
 
 The rebuilt image is not the artifact that was originally released: the in-image toolchain floats
-(see [build.md](build.md#toolchain-versions-float-by-design)), so only use this to restore a tag that
-cannot be pulled, not to "refresh" a healthy release.
+(see [build.md](build.md#toolchain-versions-float-by-design)), so use it only to restore a tag that
+cannot be pulled. A healthy release does not need it.
 
 ### Dependabot (`.github/dependabot.yml`)
 
@@ -233,9 +233,8 @@ The image carries the whole toolchain (uv/pnpm in `/usr/local/bin`, Rust toolcha
 `/opt/rust`, dsh in `/opt/deepseek-harness`) and the `/home/dsh` volume holds only data and caches.
 Volumes created by older images still hold seeded toolchain copies (`~/.local/bin` uv/uvx, the
 pnpm prefix under `~/.local/share/pnpm`, rustup proxies in `~/.cargo/bin`, and the `~/.rustup`
-tree). They are inert, because PATH prefers the image-owned binaries and they can never shadow
-them, but they waste space (~1GB for `~/.rustup`). Remove them manually inside the container if
-desired:
+tree). They are inert: PATH prefers the image-owned binaries, so the copies can never shadow them.
+They do waste space (~1GB for `~/.rustup`). Remove them manually inside the container if desired:
 
 ```bash
 rm -rf ~/.local/bin/uv ~/.local/bin/uvx ~/.local/bin/pnpm \

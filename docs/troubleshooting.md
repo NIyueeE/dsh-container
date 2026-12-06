@@ -20,13 +20,13 @@ Basic auth is enabled only when both variables are set. The supervisor (`dsh-web
 when just one is present, instead of silently leaving the proxy unauthenticated. Set both or remove both.
 
 **Browser shows "dsh web authentication required"**
-The first visit without a `dsh-auth-*` cookie should be redirected to `/?token=...`; if you see the
-401 page instead, the launch-token write failed or the redirect was not applied: check
+The first visit without a `dsh-auth-*` cookie should redirect to `/?token=...`. If you see the 401
+page instead, either the launch-token write failed or the redirect was not applied. Check
 `docker compose logs dsh | grep -E 'dsh-web|dsh-container-adapt'` (or `journalctl -u dsh.service`
 for Quadlet) for `launch token` errors, and confirm `/tmp/dsh-caddy/launch-token` exists inside the
-container. The message is expected when hitting dsh's internal port `3080` directly (not published;
-it is loopback-only inside the container). A stale cookie from an old image can also produce 401;
-clear the site's cookies once, then reload.
+container. The message is expected when dsh's internal port `3080` is hit directly: it is not
+published and is loopback-only inside the container. A stale cookie from an old image can produce
+401 as well. Clear the site's cookies once, then reload.
 
 **Account sign-in (the "Sign in" button) fails over a domain or LAN address**
 Expected. Upstream only accepts a loopback browser origin for the OAuth callback
@@ -45,11 +45,11 @@ desired upstream dsh tag (`dsh-v*`), then recreate the container. `dsh-restart` 
 current dsh web process; it does not change the dsh version.
 
 **Remote access fails with `transport failure for /api/...: HTTP 403`**
-The `/api` browser-trust fence is now real: it rejects a `Host` that is neither loopback nor in
-dsh's trusted list. Set `DSH_PUBLIC_URL` to the browser-facing URL (the image derives the authority)
-or add the authority to `DSH_TRUSTED_HOST`; Caddy's Host allowlist uses the same list. If the
-settings page shows `settings are unavailable in this browser`, check the authority again; the
-image does not inject `__DSH_TRANSPORT__` or rewrite the index body.
+The `/api` browser-trust fence rejects any `Host` that is neither loopback nor in dsh's trusted
+list. Set `DSH_PUBLIC_URL` to the browser-facing URL (the image derives the authority) or add the
+authority to `DSH_TRUSTED_HOST`. Caddy's Host allowlist uses the same list. If the settings page
+shows `settings are unavailable in this browser`, check the authority again; the image does not
+inject `__DSH_TRANSPORT__` or rewrite the index body.
 
 **Podman rootless + bind mounts**
 If you bind-mount a host directory at `/home/dsh`, make sure it is owned by your uid and
@@ -68,21 +68,21 @@ percent sign (e.g. a URL-encoded `%7b`) breaks unit loading. Write the value wit
 **UI loads but event streams fail with 502 after an image upgrade**
 The browser was holding a cached, pre-upgrade frontend that still calls WebSocket endpoints the
 new dsh no longer serves. This image's Caddy proxy marks both index entries (`/` and
-`/index.html`) `Cache-Control: no-store`,
-so fresh loads always fetch the matching frontend; if you upgraded from an older image (or an
-outer proxy cached the page), do one hard refresh (Ctrl+F5) or clear site data for the UI origin.
-Confirm the running dsh version with `docker exec dsh dsh --version`.
+`/index.html`) `Cache-Control: no-store`, so fresh loads always fetch the matching frontend. If you
+upgraded from an older image, or an outer proxy cached the page, do one hard refresh (Ctrl+F5) or
+clear site data for the UI origin. Confirm the running dsh version with
+`docker exec dsh dsh --version`.
 
 **dsh web exits with `cannot resolve profile bundle "..."`**
 A failed or partial plugin install can leave a bundle listed in
 `/home/dsh/.dsh/profiles/<profile>/package.json` (`dsh.profile.bundles`) that no dsh
-installation can resolve, for example a package that was never actually published. dsh refuses
-to boot while that entry exists, and because the profile lives on the persisted `/home/dsh`
-volume the failure survives image upgrades and `dsh-restart`. Remove the unresolvable entry from
-the `dsh.profile.bundles` list (keep the default `@deepseek-ai/dsh-base` /
-`@deepseek-ai/dsh-web-app` entries for the `web` profile; back the file up first), then run
-`dsh-restart`. The entrypoint does not rewrite profile manifests automatically. User data on the
-volume is never modified behind your back.
+installation can resolve, for example a package that was never published. dsh refuses to boot
+while that entry exists. The profile lives on the persisted `/home/dsh` volume, so the failure
+survives image upgrades and `dsh-restart`. Remove the unresolvable entry from the
+`dsh.profile.bundles` list (keep the default `@deepseek-ai/dsh-base` / `@deepseek-ai/dsh-web-app`
+entries for the `web` profile; back the file up first), then run `dsh-restart`. The entrypoint
+does not rewrite profile manifests automatically. User data on the volume is never modified
+without your action.
 
 **Some animations look static**
 dsh honours the OS/browser `prefers-reduced-motion` preference (85 stylesheets gate animation on
@@ -118,7 +118,7 @@ file's same-named helper and the whole client fails to boot (measured: 58 of 65 
 activate with `--minify`, zero with `--minify-whitespace --minify-syntax`). Keeping upstream's
 identifiers costs ≈0.1 MiB gzip on this bundle and keeps the boot deterministic.
 
-Caching decides whether a repeat visit is nearly free or pays again:
+Whether a repeat visit is nearly free depends on caching:
 
 - `/` and `/index.html` are `no-store`: the index is the dynamic boot manifest.
 - The combined bundle and the plugin chunks carry `immutable` plus a `rev` derived from each

@@ -7,13 +7,13 @@ upstream constraints behind them, and the conventions that keep docs and example
 
 A container image for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`), built
 on `debian:13-slim` and published to GHCR as `ghcr.io/niyueee/dsh-container`; users pull it and run it
-with Docker/Podman. The published image is the product, and the git tag that triggers a build is a
-release label, not the artifact.
+with Docker/Podman. The published image is the product; the git tag that triggers a build is only a
+release label.
 
 **The image follows upstream's newest `dsh-v*` tag.** There is no version floor in the build;
 `tests/smoke.sh` decides which tags may be published.
 
-- **`README.md` is the single source of truth**; `README.zh.md` must mirror its structure exactly — heading,
+- **`README.md` is the single source of truth**; `README.zh.md` must mirror its structure exactly: heading,
   link and code-fence counts equal, prose translated only, never code, commands, URLs, env vars or paths.
 - **Global agent instructions** (`~/.dsh/AGENTS.md`, `$DSH_HOME`; `~/.agents/AGENTS.md`, `$DSH_AGENTS_HOME`) load
   before any project file; the image deliberately ships **no** default ([docs/tools.md](docs/tools.md#global-agent-instructions)).
@@ -23,7 +23,7 @@ release label, not the artifact.
 | Path | Purpose |
 |---|---|
 | `Containerfile` | Image build: Debian slim base, Node 24 + pnpm, static `landlock-run`, image-owned rust/uv toolchain, podman/crun/Caddy/gh, baked agent CLI + diagnostics tools, source-built dsh (`/opt/deepseek-harness`), entrypoint |
-| `container/` | `entrypoint.sh`, the `dsh-web` supervisor, `dsh-restart.sh`, `healthcheck.sh`, and `plugin/` — the single container-adaptation point (launch token, hidden settings-document button, `/container-assets`, Plugins card, three build-time post-processing steps) |
+| `container/` | `entrypoint.sh`, the `dsh-web` supervisor, `dsh-restart.sh`, `healthcheck.sh`, and `plugin/`: the single container-adaptation point (launch token, hidden settings-document button, `/container-assets`, Plugins card, three build-time post-processing steps) |
 | `tests/` | `smoke.sh` (**the only heavy gate**, fails closed), `validate-static.sh` (single-source light gate), `validate-docs.py`, `plugin-unit.mjs`, the shared semver helpers |
 | `.github/workflows/` | `ci.yml` (light gate + heavy admission), `smoke.yml` (**the only heavy gate**; never tags, pushes, comments, or writes the repository), `publish.yml` (`push: tags: ['dsh-v*']` is the **only** release trigger), `upstream-tag.yml` (watcher), `maintenance.yml` |
 | `docs/`, `examples/` | User-facing guides (English) and the Compose/Quadlet deployment examples; per-file roles in [docs/development.md](docs/development.md#directory-structure) |
@@ -43,7 +43,7 @@ and fails unless every remaining tag and child manifest resolves (`validate-stat
    rustup proxies in `/usr/local/bin`, Rust in `/opt/rust`); `/home/dsh` holds only data (`~/.dsh`, no
    `DSH_HOME` override; scratch in `~/.dsh/tmp` via `TMPDIR`; cwd `$HOME`), and a volume can never shadow
    image-provided tools (PATH is image-first). The four user directories (`~/.local/bin`, `~/.cargo/bin`, `$PNPM_HOME/bin`) must lead the
-   `PATH` in the same order in `Containerfile`'s `ENV PATH`, `entrypoint.sh` and `dsh-web.sh` — each
+   `PATH` in the same order in `Containerfile`'s `ENV PATH`, `entrypoint.sh` and `dsh-web.sh`; each
    layer adds its own system directories around them, so the strings differ by design. `DSH_TELEMETRY_MODE=DISABLED`
    is the entrypoint default (overridable), **OTel path only**: upstream still mounts `session-log-deepseek` with
    `enabled: true`, so never describe the image as "no data leaves the container" ([docs/security.md](docs/security.md)).
@@ -59,7 +59,7 @@ and fails unless every remaining tag and child manifest resolves (`validate-stat
 5. Run the stack through `dsh-web`: `dsh web` on `127.0.0.1:$DSH_WEB_PORT` with the plugin overlay (`dsh
    --patch …/overlay.yml --profile web …`; the `web` alias rejects parent flags, so the root `--profile web`
    form is required), then Caddy on `0.0.0.0:3081`, which **preserves the browser `Host`/`Origin`** and forwards
-   to dsh: no header rewrite, no cookie injection. The plugin writes the launch token to
+   to dsh without rewriting headers or injecting cookies. The plugin writes the launch token to
    `/tmp/dsh-caddy/launch-token`; `dsh-web` waits only for that file, then regenerates the Caddyfile and
    `caddy reload`s only when the token rotated (content change, not mtime; issue #12). The Caddyfile lives in
    `/tmp/dsh-caddy/Caddyfile` (mode 600; it holds the token and the bcrypt hash, so failure paths must not print
@@ -75,8 +75,9 @@ and fails unless every remaining tag and child manifest resolves (`validate-stat
   `--trusted-host` with `403`. Never present this as "secure by default"; basic auth is the recommended control.
 - **The settings-document affordance is gated on the page authority**: the browser creates its controller only
   when `$host.isLoopback` is true, and the plugin hides the button everywhere by wrapping
-  `settingsController.describe` so `settings/describe` reports `hasDocument: false` — no client code, no
-  download endpoint, no `settings-controller` row override, and no upstream build artifact is modified.
+  `settingsController.describe` so `settings/describe` reports `hasDocument: false`. The change needs no
+  client code, no download endpoint, and no `settings-controller` row override, and it modifies no upstream
+  build artifact.
 - dsh's agent workspace is the process cwd, so the entrypoint must `cd "$HOME"` (or the configured test dir).
 
 Contract and enforcement points: [docs/upstream-contract.md](docs/upstream-contract.md); when an item changes,
@@ -115,7 +116,7 @@ Image tags, gates, repair dispatch, release notes: [docs/releasing.md](docs/rele
 - **Runtime user is fixed** to `dsh` (uid 1000), and build steps may use `/home/dsh` directly. **Layer defaults are
   fixed, not configurable surface**: `~/.dsh`, `TMPDIR=~/.dsh/tmp`, cwd `$HOME`, and the writable user areas
   (`~/.cargo`, `~/.local/bin`, `~/.local/share/pnpm`); do not turn these into entrypoint configuration variables,
-  and never upgrade tools by mutating the volume — the image owns the toolchain.
+  and never upgrade tools by mutating the volume; the image owns the toolchain.
 - **In-image toolchain versions float on purpose. Do not pin them.** Do not add `pkg=version` pins, a Node patch
   pin, a `yq==` constraint, installer checksums, or a Dependabot `docker` entry as "hardening", and do not describe
   builds as bit-reproducible (rebuilds are not). Keep the four deliberate pins: `DSH_TAG` (release identity),
@@ -127,19 +128,19 @@ Image tags, gates, repair dispatch, release notes: [docs/releasing.md](docs/rele
 - **podman serves in-container rootless work**: subuid/subgid carry the `dsh` range exactly once per file, with
   `crun`, an entrypoint-provisioned `XDG_RUNTIME_DIR`, a `containers.conf` preset (`slirp4netns`, `default_sysctls`
   emptied), and a `storage.conf` that **must spell out all four keys** (`driver`, `graphroot`, `runroot`,
-  `mount_program`) — podman applies compiled-in defaults only while the file is *absent*, so a missing key becomes
+  `mount_program`); podman applies compiled-in defaults only while the file is *absent*, so a missing key becomes
   a failure once it exists. Never set `_CONTAINERS_USERNS_CONFIGURED` anywhere, and **nested containers never
   enforce cgroup resource limits** (`--memory`/`--cpus` are silently ignored): the relay workaround was measured
   and reverted (`EBUSY` breaks `docker exec` and the healthcheck), so do not re-attempt it, and do not let the
   docs promise `podman run` always works here ([docs/in-container-podman.md](docs/in-container-podman.md)).
-- **Ports**: the exposed port is `3081`; `127.0.0.1:3080` is dsh's internal port only — keep them distinct
+- **Ports**: the exposed port is `3081`; `127.0.0.1:3080` is dsh's internal port only; keep them distinct
   everywhere. The proxy binds `0.0.0.0:3081` because it differs from dsh's port; do not reintroduce container-IP
   binding tricks. The examples publish host loopback (`127.0.0.1:3081:3081`); LAN/public exposure is explicit.
 - **Remote access is proxy-only**: Caddy is the only exposure path. Do not add host-trust bypasses or reintroduce
   Host/Origin rewriting; basic auth (`DSH_PROXY_USER` + `DSH_PROXY_PASSWORD`, set together or the supervisor
   refuses to start) is the access control, external authorities are named by `DSH_TRUSTED_HOST` or derived from
   `DSH_PUBLIC_URL`, and Caddy's Host allowlist rejects everything else. DeepSeek account sign-in still requires a
-  loopback browser origin (SSH tunnel) — do not promise otherwise; [docs/remote-access.md](docs/remote-access.md).
+  loopback browser origin (SSH tunnel), so do not promise otherwise; [docs/remote-access.md](docs/remote-access.md).
 - **Keep examples and docs in sync with code.** Changing ports, env vars, defaults, or entrypoint behavior
   requires updating `container/entrypoint.sh` header, `Containerfile` comments, `examples/compose.yaml` +
   `examples/dsh.container`, `README.md` + `README.zh.md`, `docs/deployment.md`, `docs/security.md`, `tests/smoke.sh`.
@@ -154,8 +155,8 @@ just lint / lint-workflows         # tests/validate-static.sh --no-runtime / act
 ```
 
 `just lint` runs the same gate as CI minus the docker/systemd-only compose/quadlet checks and needs `shellcheck`
-locally (it fails loudly). Releasing is tag-driven: a `dsh-v*` push only; `workflow_dispatch` repairs a tag —
-[docs/releasing.md](docs/releasing.md).
+locally (it fails loudly). Releasing is tag-driven: a `dsh-v*` push only, and `workflow_dispatch` repairs a
+tag; see [docs/releasing.md](docs/releasing.md).
 
 ## Validation checklist before committing
 

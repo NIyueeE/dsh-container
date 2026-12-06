@@ -5,34 +5,33 @@ day job. Follow this baseline when running it:
 
 ## Networking & exposure
 
-`dsh web` listens on `127.0.0.1` by default, and upstream dsh rejects
-`--host 0.0.0.0` (an intentional upstream safety design: without an auth layer it would expose
-remote code execution to the network). This image exposes the UI through a **Caddy reverse proxy**
-(`0.0.0.0:3081` → `127.0.0.1:3080`), and the orchestration examples publish the proxy on host
-loopback (`127.0.0.1:3081`). LAN/public exposure is an explicit step: change the publish line, or
-put a host-side proxy in front. The proxy passes SSE/WebSocket streams through unbuffered and
-restarts itself if it crashes (the container HEALTHCHECK marks it unhealthy while the proxy stays
-down; UI assets are gzip-compressed by dsh's own webserver, not the proxy).
+`dsh web` listens on `127.0.0.1` by default, and upstream dsh rejects `--host 0.0.0.0` by design:
+without an auth layer that flag would expose remote code execution to the network. This image
+exposes the UI through a Caddy reverse proxy (`0.0.0.0:3081` → `127.0.0.1:3080`), and the
+orchestration examples publish the proxy on host loopback (`127.0.0.1:3081`). LAN or public exposure
+is an explicit step: change the publish line, or put a host-side proxy in front. The proxy passes
+SSE/WebSocket streams through unbuffered and restarts itself if it crashes (the container
+HEALTHCHECK marks it unhealthy while the proxy stays down; dsh's own webserver gzips the UI assets).
 
 ### The proxy preserves dsh's security fence
 
-Caddy forwards the browser's `Host` and `Origin` unchanged. dsh's `/api` fence is therefore real,
-not bypassed: an external authority is accepted only when it is declared with
-`DSH_TRUSTED_HOST` (or derived from `DSH_PUBLIC_URL`), and Caddy's Host allowlist rejects every
-other Host with `403` before the request reaches dsh. That Host check is what stops DNS rebinding;
-`DSH_TRUSTED_HOST` is the explicit trust declaration for the deployment, not a hidden rewrite.
+Caddy forwards the browser's `Host` and `Origin` unchanged, so dsh's `/api` fence still applies: an
+external authority is accepted only when it is declared with `DSH_TRUSTED_HOST` (or derived from
+`DSH_PUBLIC_URL`), and Caddy's Host allowlist rejects every other Host with `403` before the request
+reaches dsh. That Host check stops DNS rebinding. `DSH_TRUSTED_HOST` is the deployment's explicit
+trust declaration.
 
 Upstream also requires a browser session: `dsh web` prints a one-time `?token=...` login URL and
 mints a signed session cookie from it (30 days by default, backed by a signing secret persisted in
 `~/.dsh`). The container-adapt plugin writes the process launch token to
 `/tmp/dsh-caddy/launch-token`, and Caddy redirects a browser that has no `dsh-auth-*` cookie to
 `/?token=...`. dsh then sets `HttpOnly; SameSite=Strict` on the cookie and the browser sends it on
-every later request; **the proxy never injects or rewrites the session**. A still-valid browser
+every later request; the proxy never injects or rewrites the session. A still-valid browser
 cookie survives `dsh-restart` and container restarts because the signing secret lives on the
 volume. When the 30-day cookie expires, the next visit is redirected to the launch token again.
 
 The launch token is a process credential and is also printed by `dsh web` into the container log;
-treat container logs as sensitive. Caddy's startup-failure path no longer prints the Caddyfile,
+treat container logs as sensitive. Caddy's startup-failure path does not print the Caddyfile,
 because that file contains the token.
 
 Access control still lives at the proxy/network edge:
@@ -69,14 +68,14 @@ profile's plugin configuration, `~/.dsh/profiles/<profile>/cordis.patch.yml`, wi
 
 Consequences:
 
-- **Enable basic auth** on the proxy for any non-loopback deployment (set both variables; a
-  half-configured auth block must never silently start open). Without it, anyone who can reach
+- Enable basic auth on the proxy for any non-loopback deployment, and set both variables: a
+  half-configured auth block must never silently start open. Without it, anyone who can reach
   `3081` can log in.
 - Keep the host firewall closed for `3081` unless LAN access is actually needed; for anything beyond
   the LAN, put an authenticated TLS reverse proxy (e.g. Caddy + basic auth) or an SSH tunnel in
   front. There is still no TLS on `3081` itself.
-- **DeepSeek account sign-in still requires a loopback browser origin.** The browser hands
-  `window.location.origin` to dsh and the platform only accepts `http://localhost:<port>`,
+- DeepSeek account sign-in still requires a loopback browser origin. The browser hands
+  `window.location.origin` to dsh, and the platform only accepts `http://localhost:<port>`,
   `http://127.0.0.1:<port>`, or `http://[::1]:<port>`; a public `https://` hostname is rejected
   before the platform is contacted. Use an SSH tunnel ending at `http://localhost:3081` for
   account sign-in; API-key/model use works over any exposure. `DSH_PUBLIC_URL` does not change this.
@@ -91,21 +90,21 @@ session prefix up to that feedback (message text, tool arguments and results, wo
 included) to `https://dsh-otel-collector.deepseeksvc.com/v1/logs`, regardless of the model
 provider.
 
-This image defaults to **`DSH_TELEMETRY_MODE=DISABLED`** (set by the entrypoint): nothing leaves
-the container **through the OTel paths**, and clicking feedback records it in the session log while
-printing a one-line "not uploaded through OpenTelemetry" warning. To opt back in, pass
+This image defaults to `DSH_TELEMETRY_MODE=DISABLED` (set by the entrypoint): nothing leaves the
+container through the OTel paths, and clicking feedback records it in the session log while printing
+a one-line "not uploaded through OpenTelemetry" warning. To opt back in, pass
 `DSH_TELEMETRY_MODE=FEEDBACK_ONLY` (or point `DSH_TELEMETRY_OTLP_URL` at your own collector); a
 non-empty `DSH_TELEMETRY_DISABLED` disables the row entirely (`FULL` is rejected upstream).
 
-**This switch does not cover the DeepSeek session-log contributor.** Upstream ships
-`session-log-deepseek` mounted with `enabled: true`, independently of `DSH_TELEMETRY_MODE`. When
-you talk to the DeepSeek API (the default provider), complete unaccepted session-log suffixes
-(message text, tool arguments and results, workspace paths) are attached to those requests,
-including through a configured gateway. If you use a non-DeepSeek provider it never fires; if you
-want it off while using DeepSeek, set `enabled: false` on the `session-log-deepseek` entry in the
-active profile's plugin configuration (`~/.dsh/profiles/<profile>/cordis.patch.yml`) and restart
-dsh web. The image deliberately does not disable it for you: it is part of the DeepSeek API
-protocol, and upstream's own docs describe it as default-on.
+This switch does not cover the DeepSeek session-log contributor. Upstream ships
+`session-log-deepseek` mounted with `enabled: true`, independently of `DSH_TELEMETRY_MODE`. When you
+talk to the DeepSeek API (the default provider), complete unaccepted session-log suffixes (message
+text, tool arguments and results, workspace paths) are attached to those requests, including through
+a configured gateway. If you use a non-DeepSeek provider it never fires; if you want it off while
+using DeepSeek, set `enabled: false` on the `session-log-deepseek` entry in the active profile's
+plugin configuration (`~/.dsh/profiles/<profile>/cordis.patch.yml`) and restart dsh web. The image
+does not disable it for you: it is part of the DeepSeek API protocol, and upstream's own docs
+describe it as default-on.
 
 ## Don't mount host credentials
 
@@ -125,29 +124,14 @@ entry or use an additional isolation layer (user namespace, VM, etc.).
 
 ## In-container rootless podman
 
-The image installs podman (with `crun`, `fuse-overlayfs`, `slirp4netns`, `uidmap`) and configures
-subuid/subgid for uid 1000 (exactly one range per file; duplicates break `newuidmap`), and it
-prepares the runtime environment itself: the entrypoint provisions a writable
-`XDG_RUNTIME_DIR` (rootless podman cannot start without one), and
-`/etc/containers/containers.conf` presets `slirp4netns` as the rootless network command and
-empties `default_sysctls`. The inner podman runs the **standard rootless flow**: it creates its
-own user namespace with `unshare` + `newuidmap`; the image deliberately does *not* set
-`_CONTAINERS_USERNS_CONFIGURED`, which on podman 5.x would skip that step and leave the runtime
-half-initialized (nil-pointer panics on every store-touching command).
-
-Whether `podman run` actually succeeds still depends on the host: unprivileged user namespaces and
-`/dev/fuse` must be allowed (plus `/dev/net/tun` for default rootless networking), the seccomp
-profile must permit the inner `unshare(2)`, and the container's `/proc` must not carry masked or
-read-only submounts (the podman 5.x requirement), because crun mounts a fresh `/proc` inside
-the nested container and the kernel only allows that in a user namespace when `/proc` is fully
-visible (`--security-opt unmask=ALL`, Quadlet `Unmask=ALL`, Docker
-`--security-opt systempaths=unconfined`); Docker
-Desktop does not support it at all. Treat in-container podman as an experimental
-in-container dev tool, not a guaranteed isolation primitive. The host flags which
-enable it (`--privileged`, unconfined seccomp, the unmasked `/proc`) weaken the container boundary
-itself, so enable them only when nested containers are actually needed. See
-[in-container-podman.md](in-container-podman.md) for the full host matrix and the
-rootful/`vfs` fallbacks.
+The image installs podman with subuid/subgid mapped for uid 1000 and presets `containers.conf`;
+the entrypoint provisions `XDG_RUNTIME_DIR`. The inner podman runs the standard rootless flow
+(`unshare` + `newuidmap`); the image deliberately does *not* set `_CONTAINERS_USERNS_CONFIGURED`,
+which on podman 5.x would skip user-namespace creation and leave the runtime half-initialized. The
+host must allow unprivileged user namespaces, `/dev/fuse`, `/dev/net/tun`, and a `/proc` with no
+masked or read-only submounts (`--security-opt unmask=ALL`). Rootful podman cannot run nested
+containers here; Docker Desktop cannot at all. Those flags weaken the container boundary, so enable
+them only where nested containers are needed: [in-container-podman.md](in-container-podman.md).
 
 ## `~/.dsh` holds API keys
 
@@ -168,19 +152,9 @@ supply-chain trust boundary.
 
 ## Remote access
 
-By default the proxy is published on host loopback only (`127.0.0.1:3081`), so other machines
-cannot reach it. Serving them is an explicit step. When you do:
-
-- **plain LAN publishing** (`"3081:3081"`): enable basic auth and keep the port behind the host
-  firewall when unused;
-- **public HTTPS** (a host-side nginx in front): keep the container port on loopback and follow
-  [remote-access.md](remote-access.md) "Public deployment (nginx in front)"; rate limiting/banning and
-  basic auth both stay on;
-- **or don't expose at all**: an SSH tunnel (`ssh -L 3081:127.0.0.1:3081 ...`) or a VPN
-  (WireGuard/Tailscale) is the strongest option for a single user. It is also the only exposure
-  mode in which DeepSeek **account sign-in** works: upstream accepts a loopback browser origin only,
-  so the tunnel has to end in the browser and be reached as `http://localhost:3081` (see
-  [remote-access.md](remote-access.md) § DeepSeek account sign-in);
-- if you front it with an external reverse proxy, forward the WebSocket upgrade headers
-  (`Upgrade`/`Connection`) and raise the idle timeouts. Without them the UI's event streams
-  silently fail (see [remote-access.md](remote-access.md) for a working nginx example).
+The proxy is published on host loopback only (`127.0.0.1:3081`); serving other machines is an
+explicit step. LAN publishing (`"3081:3081"`) needs basic auth and a closed host firewall. Public
+HTTPS keeps the port on loopback with nginx in front, which handles rate limiting, basic auth, the
+upgrade headers and the idle timeouts. An SSH tunnel or VPN is strongest for one user, and the only
+mode where DeepSeek account sign-in works: dsh takes a loopback browser origin only, so the tunnel
+ends at `http://localhost:3081`. See [remote-access.md](remote-access.md).

@@ -1,102 +1,43 @@
 # syntax=docker/dockerfile:1
 #
-# DeepSeek Harness (dsh) 容器镜像
+# DeepSeek Harness (dsh) 容器镜像。基础镜像 debian:13-slim, 工具链在构建期烘干,
+# dsh 从官方仓库源码构建, 对外提供 Web UI, 并支持容器内 rootless podman。
+# 三层分区: 镜像系统层 / 持久卷 / 可写层。
+#   镜像系统层: 工具链归镜像。dsh 在 /opt/deepseek-harness, uv/pnpm/cargo 代理在
+#     /usr/local/bin, Rust 树在 /opt/rust, yq 在 /opt/uv-tools, 随镜像升级重置。
+#   持久卷: /home/dsh 整体挂载, 只放数据与缓存: ~/.dsh (不设 DSH_HOME)、
+#     ~/.cargo 的 registry/cache、~/.local/share/{uv,pnpm}。
+#   可写层: 容器内 apt install 落在这里, 重建即丢, 常用工具必须在构建期烘干。
 #
-# 基础镜像: debian:13-slim —— 只保留本项目需要的工具链: Node.js LTS、pnpm、
-# uv、Rust/cargo、Caddy、podman、gh, 外加一组 agent 高频 CLI 工具
-# (ripgrep/fd/python3/zip/openssh-client/tmux/sqlite3/编辑器/网络诊断等)。
-# 后者全部进系统层: 卷上只放数据, agent 或用户在容器内 apt install 的东西会随
-# 容器重建丢失(可写层), 常用的就应当在构建期烘干, 避免每次重建都重新下载。
-# 在此之上按官方仓库 https://github.com/deepseek-ai/deepseek-harness 的源码
-# 方式构建 dsh: git clone 后切换到指定 tag, 再用 pnpm install/build:official。
+# 构建流程: git clone 官方仓库 → checkout 指定 tag → pnpm install → pnpm run
+# build:official → 编译 landlock-run (static-musl, 缺它时 workspace-write 沙箱
+# fail-closed) → 三步后处理: 抽内联图 / minify 客户端 / 重算 build record。
+# 三步都 fail-fast, 详见 docs/build.md。
+# entrypoint 行为: dsh-web 守护 dsh web (崩溃自动重启, dsh-restart 手动重启)。
+#   - dsh web 监听 127.0.0.1:3080; 上游拒绝 --host 0.0.0.0。
+#   - Caddy 在 0.0.0.0:3081 反向代理, Host/Origin 原样转发; 外部 authority 由
+#     DSH_PUBLIC_URL / DSH_TRUSTED_HOST 授权, 其余 Host 被拒。
+#   - 遥测默认关 (DSH_TELEMETRY_MODE=DISABLED, 可覆盖), 该变量只覆盖 OTel 路径。
+#   - rootless podman: entrypoint 准备 XDG_RUNTIME_DIR, /etc/bash.bashrc 给 exec
+#     shell 兜底; 宿主侧条件见 docs/in-container-podman.md。
 #
-# 版本策略: 工具链**故意**不钉版本 —— 基础镜像跟 debian:13-slim 移动 tag, Node 24.x、
-# rust stable、uv latest、apt 包(含 Caddy/podman)都随构建时的上游走; uv 与 yq 的安装
-# 脚本也不做 checksum。理由: 用户消费的是不可变 manifest digest, 重门禁针对即将合并的
-# 那个 digest 冒烟测试, provenance.json 记录实际版本, 所以浮动只影响"下一次构建"。
-# 不要把这些当成漏钉去"修"(详见 docs/build.md "Toolchain versions float by design")。
-# 刻意的固定项只有: DSH_TAG(发布身份)、构建期 esbuild 版本、GitHub Actions 的 commit
-# SHA, 以及 actionlint/zizmor 的容器 digest。
-# pnpm 版本从所构建 tag 的 packageManager 读取并安装到系统层; dsh 依赖树由官方
-# pnpm-lock.yaml 锁定。镜像只保证"上游最新 tag": latest 默认值按 tests/semver.mjs
-# 的排序解析, 能否发布由 tests/smoke.sh 的契约门决定, 构建期不设版本下限。
-# 本地构建可用 --build-arg 固定 DSH_TAG/RUST_TOOLCHAIN/UV_VERSION(一次性取证重建):
-#   podman build --format docker \
-#                --build-arg DSH_TAG=dsh-v0.2.1-rc.2 \
-#                --build-arg RUST_TOOLCHAIN=1.88.0 \
-#                -t dsh-container .
-# BUILD_VERSION 写入 OCI 版本 label: CI 打 dsh-v* tag 时传官方仓库 tag,
-# 与镜像 tag 对齐; 未传时默认 latest。
+# 版本策略: 工具链故意浮动。debian:13-slim 跟移动 tag, Node 24.x / rust stable /
+# uv latest / apt 包随上游, uv 与 yq 安装脚本不做 checksum; 镜像只验证上游最新
+# tag, 不设版本下限。四个 pin: DSH_TAG、构建期 esbuild 版本、GitHub Actions 的
+# commit SHA、actionlint/zizmor 的容器 digest。详见 docs/build.md。
 #
-# 运行时行为由 container/entrypoint.sh 控制:
-#   - dsh 数据目录使用上游默认 ~/.dsh(即 /home/dsh/.dsh), 不设 DSH_HOME;
-#     进程 cwd 直接使用 $HOME, 不预创建固定工作区子目录
-#   - dsh/agent 的临时目录默认 TMPDIR=~/.dsh/tmp(数据卷), 容器重建后仍在;
-#     /tmp 保持临时语义, launch token/Caddyfile/PID 不写进卷
-#   - dsh web 由 dsh-web 守护脚本托管, 崩溃/退出后自动重启;
-#     容器内可用 dsh-restart 手动重启 dsh web(无需重启整个容器)
-#   - dsh-web 以 `dsh --patch /opt/dsh-container-plugin/overlay.yml --profile web ...`
-#     启动 dsh(注意 web 别名会拒绝父级 --patch, 必须用 --profile web 形式),
-#     挂载容器适配插件(container/plugin/, 镜像所有, 随镜像升级):
-#     launch token: 插件把 dsh 进程的 launch token 写到
-#     /tmp/dsh-caddy/launch-token; Caddy 对没有会话 cookie 的首次访问 302 到
-#     /?token=..., dsh 自己 Set-Cookie, 浏览器持有 —— 代理不注入 cookie, 也不
-#     改写 Host/Origin; 外部 authority 经 DSH_PUBLIC_URL/DSH_TRUSTED_HOST
-#     授权, Caddy 的 Host 允许列表拒绝其它 Host;
-#     设置 > 打开配置文件按钮隐藏: 无桌面容器里上游该操作没有 headless
-#     兜底(会 spawn xdg-open 扑空), 插件让 settings/describe 返回
-#     hasDocument:false, 按钮按上游自身逻辑不渲染;
-#     客户端 half(lib/client.js)在插件页注册内置卡片(简介 + 项目地址, 无开关);
-#     构建期后处理三件套(都在 plugin/scripts/, 顺序固定):
-#       1. extract-inline-assets.js 把 >=100 KiB 的内联 data URL 图片抽成真实
-#          文件(8 张引导插画占合并包 49%, 且每个用户只用得到 1 张), 由插件的
-#          /container-assets 路由按内容哈希 + immutable 提供;
-#       2. minify-client.mjs 用 esbuild(--minify-whitespace --minify-syntax) 逐包压缩
-#          客户端产物(上游不压缩), 冷启动 JS 体积与解析量大幅下降。**必须保留标识符**:
-#          同一 combo 里多个产物共享一个脚本作用域, 改名后模块 body 会调到别的文件
-#          的同名 helper, 客户端直接起不来(无头浏览器实测 58/65 插件激活失败);
-#       3. refresh-build-record.mjs 用上游自己的 writeClientBuildRecord() 重算
-#          .dsh-build 摘要(前两步改了字节, 否则 readClientBuildRecord 会失败)。
-#     三步都 fail-fast。不再注入 randomUUID polyfill: 上游自带
-#     不依赖 secure context 的 randomUuid()(util-crypto)
-#   - 分层(hermes-agent 模式): 工具链全部是镜像所有的系统层真二进制 —— uv/pnpm
-#     与 rustup 代理在 /usr/local/bin、rust 工具链树在 /opt/rust、dsh 在
-#     /opt/deepseek-harness、yq 的独立 venv 在 /opt/uv-tools, 随镜像更新整体
-#     重置; /home/dsh 整体挂载为数据卷,
-#     但卷上只有数据: ~/.dsh、可写缓存(~/.cargo 的 registry/cache、uv 的
-#     ~/.local/share/uv、pnpm store)与用户自装工具(~/.local/bin、~/.cargo/bin、
-#     pnpm 全局 bin, PATH 垫底)。旧镜像种进卷的工具副本被 PATH 遮蔽(惰性),
-#     手动清理见 release notes
-#   - agent 高频 CLI 工具(ripgrep、fd、python3、zip、openssh-client、tmux、
-#     sqlite3、vim/nano、less、rsync、wget、tree、htop、tzdata、patch,
-#     以及运维面更依赖的网络/进程诊断: dig、nc、socat、traceroute、iperf3、
-#     nft、file、ncdu、strace、zstd/lz4 等)与 crun 同样进系统层: 容器内 sudo
-#     apt install 落在可写层, 重建即丢, 常用工具必须构建期烘干
-#     (见 docs/deployment.md "内置工具" 一节)
-#   - 容器内 rootless podman 的运行期环境: /etc/subuid、/etc/subgid 各自只有
-#     一行 dsh 区间(重复行使 newuidmap 写出重叠映射, 内核 EINVAL),
-#     entrypoint provision XDG_RUNTIME_DIR(/run/user/$UID, 无 login session
-#     时缺失会导致 rootless podman 直接失败), /etc/bash.bashrc 给 docker exec
-#     的交互 shell 兜底导出; /etc/containers/containers.conf 预设 rootless
-#     网络后端为 slirp4netns 并清空 default_sysctls(嵌套场景写 /proc/sys
-#     必败)。绝不再导出 _CONTAINERS_USERNS_CONFIGURED: podman 5.x 下它使
-#     rootless 侧跳过 userns 创建而 store/network 不初始化, 之后每条命令
-#     nil panic(实测 5.4.2), 详见 docs/deployment.md "In-container podman"
-#   - 随后以 `dsh web` 启动 Web UI, 监听 127.0.0.1:3080
-#     (上游 tag 与 main 均拒绝 --host 0.0.0.0: 上游有意为之的安全设计)
-#   - 遥测默认关闭: entrypoint 导出 DSH_TELEMETRY_MODE=DISABLED(可覆盖),
-#     dsh 的 OTel 反馈上传(上游默认 FEEDBACK_ONLY)不把会话数据发往
-#     dsh-otel-collector.deepseeksvc.com
-#   - Caddy 反向代理监听 0.0.0.0:3081, 保留浏览器 Host/Origin 原样转发到 dsh 的
-#     127.0.0.1:3080(UI 资源压缩由 dsh 自带 webserver 的 gzip 承担); 并补两条
-#     缓存策略: / 与 /index.html 两个索引入口 no-store(动态启动清单),
-#     内容哈希的 /assets/* immutable(dsh 自己不发缓存头, 否则每次导航重下
-#     约 475 KiB);
-#     运行期崩溃自动重启。
-#     dsh 的 /api 信任围栏只检查 HTTP 头, 因此远程浏览器经代理
-#     也能通过全部接口(含设置/凭据等原本仅回环的方法); 安全边界随之转移到代理。
-#     DSH_PROXY_USER + DSH_PROXY_PASSWORD 必须成对设置以启用 basic auth,
-#     只设置一个会直接拒绝启动, 见 docs/security.md
+# 坑:
+#   - /etc/subuid 与 /etc/subgid 各只能有一行 dsh 区间; 重复行让 newuidmap 写出
+#     重叠映射, 内核 EINVAL, rootless podman 连 userns 都建不了。
+#   - 绝不导出 _CONTAINERS_USERNS_CONFIGURED: podman 5.x 下跳过 userns 创建,
+#     store/network 不初始化, 之后每条命令 nil panic。
+#   - PATH 四个目录相对顺序固定: /usr/local/bin → ~/.local/bin → ~/.cargo/bin →
+#     $PNPM_HOME/bin; 镜像优先, 卷上旧镜像留下的工具副本被 PATH 遮蔽。
+#   - minify 必须保留标识符: 同一 combo 的多个产物共享脚本作用域, 改名后模块 body
+#     会调到别的文件的同名 helper, 客户端直接起不来。
+#
+# 工具清单见 docs/tools.md; 部署与卷升级见 docs/deployment.md;
+# 代理、鉴权与 launch token 见 docs/security.md。
 
 # ---- 构建参数(全部有默认值) ----------------------------------------------
 # BASE_IMAGE 声明在 FROM 之前(全局作用域), 供 FROM 行使用; 其余 ARG 在 FROM

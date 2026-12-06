@@ -3,8 +3,8 @@
 The base image is the moving `debian:13-slim` tag, Node.js floats within 24.x, the Rust channel is
 `stable`, uv defaults to `latest`, `yq` is installed with an unversioned `uv tool install`, and the
 apt packages carry no `=version` (Caddy, podman, crun, gh included). That is a decision: the
-in-image toolchain is allowed to drift because users consume one immutable manifest digest, not a
-build recipe. See [Toolchain versions float by design](#toolchain-versions-float-by-design).
+in-image toolchain is allowed to drift because users consume one immutable manifest digest. See
+[Toolchain versions float by design](#toolchain-versions-float-by-design).
 
 What is pinned is the source: dsh is built from the official repository at the upstream tag the
 image is released for, with its `pnpm-lock.yaml`, and pnpm is installed at the version that tag's
@@ -39,14 +39,14 @@ Exactly four things in the build are pinned, and none of them exist to make rebu
 | actionlint/zizmor image digests | the same, for the static gates |
 
 Everything else follows whatever upstream ships at build time. This is safe because users consume
-one immutable digest, not a recipe: that digest is built once, smoke-tested by the heavy gate (which
-runs against exactly the digests that get merged), and stamped with the versions it actually
-contains in `/etc/dsh-container/provenance.json`. A toolchain bump can therefore only change the
-*next* build. If it breaks behaviour, the heavy gate refuses to publish. Pinning every version
-would buy rebuild determinism that nobody consumes, at the cost of a permanent bump treadmill (and
-Dependabot cannot even see the base image behind `ARG`).
+one immutable digest: that digest is built once, smoke-tested by the heavy gate (which runs against
+exactly the digests that get merged), and stamped with the versions it actually contains in
+`/etc/dsh-container/provenance.json`. A toolchain bump can therefore only change the *next* build.
+If it breaks behaviour, the heavy gate refuses to publish. Pinning every version would buy rebuild
+determinism that nobody consumes, at the cost of a permanent bump treadmill (and Dependabot cannot
+even see the base image behind `ARG`).
 
-The trade-off: rebuilds are **not** bit-identical. Re-running a publish for the
+The trade-off: rebuilds are not bit-identical. Re-running a publish for the
 newest tag rebuilds from scratch, so the same tag can end up pointing at a newer digest with newer
 tools ([releasing.md](releasing.md)). `BASE_IMAGE`, `RUST_TOOLCHAIN` and `UV_VERSION` exist for
 one-off forensic rebuilds; they are not CI maintenance surface.
