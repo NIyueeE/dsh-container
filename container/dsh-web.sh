@@ -330,7 +330,7 @@ generate_caddyfile() {
 		respond @badHost 403
 
 		# basic auth 可选; WebSocket 由 dsh 的 SameSite=Strict cookie 认证。
-		@needsAuth not path /api/remote.mux /api/events.mux
+		@needsAuth not path /api/remote.mux
 EOF
   if [ -n "${DSH_PROXY_USER:-}" ] || [ -n "${DSH_PROXY_PASSWORD:-}" ]; then
     # 只设置一个变量时 fail closed: 静默跳过 basic auth 会让用户以为已启用认证。

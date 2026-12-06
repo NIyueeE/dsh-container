@@ -17,7 +17,7 @@
 #      root, 用免密 sudo 建好; 镜像刻意不导出 _CONTAINERS_USERNS_CONFIGURED
 #      —— podman 5.x 下它会让内层 podman 跳过 userns 创建而运行时半初始化,
 #      之后每条命令 nil panic)。宿主侧还需的 /dev/fuse、/dev/net/tun、
-#      unmask /proc 条件见 docs/deployment.md "In-container podman"。
+#      unmask /proc 条件见 docs/in-container-podman.md。
 #   5. exec dsh-web —— dsh web 的启动/监督与 Caddy 反代由 dsh-web 托管。
 #      容器适配插件把 launch token 写到 /tmp/dsh-caddy/launch-token, Caddy 用
 #      它把浏览器首次访问 302 到 /?token=...; 浏览器自己从 dsh 拿会话 cookie。
@@ -25,7 +25,7 @@
 #      见 container/dsh-web.sh 与 docs/security.md。
 # 附加参数会原样透传给 dsh web, 例如 --port 8080。
 # 遥测默认关闭: dsh 的反馈 OTel 上报(默认 FEEDBACK_ONLY 时, 用户点反馈会把
-# 完整会话上下文发往 harness-telemetry.deepseeksvc.com)在本镜像中默认
+# 完整会话上下文发往 dsh-otel-collector.deepseeksvc.com)在本镜像中默认
 # DISABLED; 用户可用 DSH_TELEMETRY_MODE / DSH_TELEMETRY_OTLP_URL 显式开启
 # 或改端点(见 docs/security.md)。注意这只覆盖 OTel 路径: 上游默认挂载的
 # DeepSeek 会话日志贡献者(session-log-deepseek)不受该变量控制, 详见
@@ -102,7 +102,7 @@ fi
 # Containerfile 的 ENV PATH 与 dsh-web.sh 里是同一条链路的另外两处, 必须同步。
 export PATH="/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PNPM_HOME/bin:$PATH"
 
-# 容器内 podman 运行期环境(尽力而为; 宿主侧要满足的条件见 docs/deployment.md
+# 容器内 podman 运行期环境(尽力而为; 宿主侧要满足的条件见 docs/in-container-podman.md
 # "容器内 podman"): rootless podman 必须能写 XDG_RUNTIME_DIR(libpod 运行时
 # 状态、pause 进程、API socket 都放这里), 缺失或不可写会直接启动失败。容器无
 # login session, /run/user/$UID 默认不存在, 且 /run 属 root —— 用免密 sudo

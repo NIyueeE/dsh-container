@@ -1,4 +1,5 @@
-# systemd Quadlet example for Podman >= 4.4.
+# systemd Quadlet example for Podman >= 5.x. On 4.4.x every native key that needs 5.x
+# (see the inline comments) has to become its `PodmanArgs=--security-opt ...` equivalent.
 # See docs/deployment.md for the full guide.
 #
 # Install:

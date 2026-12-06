@@ -25,7 +25,11 @@ tests/
   newest-tag.mjs         # semver-aware "is this the newest dsh-v* tag" helper (publish downgrade guard)
   compare-tags.mjs       # upstream-vs-this-repo newest-tag comparison for the watcher and CI
 docs/
-  deployment.md          # deployment & maintenance guide
+  deployment.md          # deployment & maintenance guide (Compose, Quadlet, updates, offline)
+  remote-access.md       # exposure modes, TLS reverse proxies, account sign-in
+  tools.md               # built-in tools, persistent installs, global agent instructions
+  in-container-podman.md # nested rootless podman and host requirements
+  troubleshooting.md     # symptom-first FAQ
   security.md            # security notes
   build.md               # build configuration & version policy
   releasing.md           # image tags, publishing & release automation
@@ -57,8 +61,10 @@ just --list                    # justfile parses
 
 The three post-processing steps rewrite upstream client artifacts, and dsh serves several of them
 concatenated into one response, so static checks are not enough. The payload has to boot in a real
-browser. The upstream workspace already ships Playwright; run the processed tree as an **isolated
-second instance** so the live one keeps serving the image's artifacts:
+browser. Upstream carries Playwright as a devDependency of `packages/experimental/inspector`, so the
+browser engine comes from the install itself — but Chromium's system libraries do not, and
+`--with-deps` can only add them with root. Run the processed tree as an **isolated second instance**
+so the live one keeps serving the image's artifacts:
 
 ```sh
 cp -a /opt/deepseek-harness /tmp/dsh-min                       # private copy of the install
@@ -74,10 +80,20 @@ node --disable-warning=ExperimentalWarning --experimental-strip-types \
 node /tmp/dsh-min/apps/cli/lib/bin.js --patch /tmp/min-overlay.yml --profile web \
   --port 3092 --no-open
 
-# browser: the vendored Playwright, then follow the instance's launch-token redirect / drive the page
-node /opt/deepseek-harness/node_modules/.pnpm/playwright@1.61.1/node_modules/playwright/cli.js \
-  install --with-deps chromium
+# browser: the Playwright already vendored in the install — resolve the version instead of pinning
+# it, because the store directory changes whenever upstream bumps the devDependency. Two constraints
+# come from this image: the system libraries are missing, so `--with-deps` needs the NOPASSWD sudo
+# the image grants; and `~/.cache` is the data volume, so download to /tmp instead. Point every
+# later Playwright run at the same directory or it looks under ~/.cache again.
+PW=$(ls -d /opt/deepseek-harness/node_modules/.pnpm/playwright@*/node_modules/playwright | head -1)
+sudo env PLAYWRIGHT_BROWSERS_PATH=/tmp/ms-playwright node "$PW/cli.js" install --with-deps chromium
 ```
+
+Both halves are disposable: `apt` writes the libraries to the container's writable layer and the
+browsers land in `/tmp`, so a recreated container has neither (re-run the command). Without `sudo`,
+`--with-deps` skips the apt step, Chromium downloads anyway, and every launch then dies on
+`libatk-1.0.so.0` — the failure mode that leaves hundreds of megabytes of unusable browser cache
+behind.
 
 What must hold on the processed tree: zero console/page errors, **every** `__DSH_BOOT__.entries`
 entry activated (a partial boot logs `web boot: N entries did not activate`), the settings panel

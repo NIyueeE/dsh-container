@@ -45,8 +45,8 @@ cookie from then on, so there is no separate login form.
 |---|---|
 | Base image | `debian:13-slim` (moving tag; pass `BASE_IMAGE` to pin a digest) |
 | Toolchain | Node.js 24 LTS, pnpm, uv, Rust/cargo (+ rustfmt/clippy), git + git-lfs, build-essential + musl-tools, Caddy, podman + crun, gh, yq. These are image-owned real binaries and upgrade with the image |
-| Agent CLI tools | ripgrep, fd, python3, zip, openssh-client, tmux, sqlite3, vim.tiny/nano, less, rsync, wget, tree, htop, tzdata, patch, plus a diagnostics set (dig/nc/socat/traceroute/iperf3/nft, file, ncdu, strace, zstd/lz4, bc, moreutils, pv, uuid-runtime), xdg-user-dirs (UI default workspace) and dev tooling (just, shellcheck). All of them are baked into the system layer, so a fresh container never re-downloads them (a runtime `apt install` would be lost on recreation) |
-| Nested containers | podman in-container (rootless) with `XDG_RUNTIME_DIR`, subuid/subgid and the network/sysctl defaults preconfigured; the host runtime must allow unprivileged user namespaces + `/dev/fuse` + `/dev/net/tun` and must not mask the container's `/proc` (`--security-opt unmask=ALL`, Quadlet `Unmask=ALL`, Docker `systempaths=unconfined`); resource limits (`--memory`/`--cpus`) inside nested containers are not enforced (cgroup v2 constraint); see [docs/deployment.md](docs/deployment.md) § In-container podman |
+| Agent CLI tools | ripgrep, fd, python3, zip/unzip, tmux, sqlite3, ssh, editors, `jq`, and a diagnostics set (`dig`/`nc`/`socat`/`strace`/`nft`) — baked into the system layer, so a fresh container never re-downloads them; the full inventory and the persistence rules are in [docs/tools.md](docs/tools.md) |
+| Nested containers | podman in-container (rootless) with `XDG_RUNTIME_DIR`, subuid/subgid and the network/sysctl defaults preconfigured; the host runtime must allow unprivileged user namespaces + `/dev/fuse` + `/dev/net/tun` and must not mask the container's `/proc` (`--security-opt unmask=ALL`, Quadlet `Unmask=ALL`, Docker `systempaths=unconfined`); resource limits (`--memory`/`--cpus`) inside nested containers are not enforced (cgroup v2 constraint); see [docs/in-container-podman.md](docs/in-container-podman.md) |
 | dsh | Built from the official source tag into `/opt/deepseek-harness` (`DSH_TAG` pinnable; `latest` builds the newest upstream tag, the only one the smoke gate verifies); no runtime auto-update |
 | Exposure | Caddy reverse proxy (`0.0.0.0:3081` → dsh's `127.0.0.1:3080`); preserves the browser `Host`/`Origin`, redirects the first visit to dsh's login token, and keeps optional basic auth |
 | Supervisor | `dsh web` auto-restarts on exit; `docker exec dsh dsh-restart` restarts it manually |
@@ -97,7 +97,7 @@ that follows the upstream tag. [docs/upstream-contract.md](docs/upstream-contrac
 - **Session held by the browser:** the first visit without a cookie is 302'd to dsh's launch token;
   dsh sets the session cookie and the browser sends it back. There is no server-side cookie
   injection. DeepSeek account sign-in still requires a loopback browser origin (an SSH tunnel)
-  rather than a public hostname; see [docs/deployment.md](docs/deployment.md) § DeepSeek account sign-in.
+  rather than a public hostname; see [docs/remote-access.md](docs/remote-access.md) § DeepSeek account sign-in.
 - **Streams, payload and caching:** SSE/WebSocket pass through unbuffered (verified against Caddy
   2.6) and dsh's 2 s heartbeat survives the hop. The client bundles are post-processed at build
   time, so a cold page load measured in a headless browser is **≈1.6 MiB on the wire** against
@@ -114,7 +114,7 @@ that follows the upstream tag. [docs/upstream-contract.md](docs/upstream-contrac
   `["--port", "8080"]` (internal port only; the exposed port stays `3081`).
 
 For WAN access, terminate TLS in front of `3081`; the docs include a working nginx config with
-WebSocket headers and raised timeouts. See [docs/deployment.md](docs/deployment.md) and
+WebSocket headers and raised timeouts. See [docs/remote-access.md](docs/remote-access.md) and
 [docs/security.md](docs/security.md).
 
 ## Environment variables
@@ -137,7 +137,11 @@ one volume; image upgrades replace the toolchain, never the data. Details in
 
 | Document | Contents |
 |---|---|
-| [docs/deployment.md](docs/deployment.md) | Deployment & maintenance: Compose, Quadlet, remote access, offline use, FAQ |
+| [docs/deployment.md](docs/deployment.md) | Deployment & maintenance: Compose, Quadlet, updating, offline use |
+| [docs/remote-access.md](docs/remote-access.md) | Exposing the UI beyond loopback: TLS reverse proxies, nginx, account sign-in |
+| [docs/tools.md](docs/tools.md) | Built-in tools, persistent installs, global agent instructions |
+| [docs/in-container-podman.md](docs/in-container-podman.md) | Nested rootless podman and the host requirements it needs |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Symptom-first answers to the problems that come up |
 | [docs/security.md](docs/security.md) | Security notes: network exposure tradeoff, credentials, trusted workloads |
 | [docs/build.md](docs/build.md) | Build configuration: build args, source tag pinning, and why the toolchain floats |
 | [docs/releasing.md](docs/releasing.md) | Releasing: tag-triggered publish, light/heavy gates, upstream tag watcher, failure diagnostics |

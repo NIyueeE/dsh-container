@@ -414,7 +414,7 @@ fi
 # fd 是 Debian fd-find(fdfind)的系统层真名别名。
 # 第二组是本镜像运维面更依赖的诊断工具: 网络栈(Caddy→dsh、嵌套 podman 的
 # slirp4netns)与进程排查。tcpdump/iftop/mtr 刻意不在其中 —— 容器没有
-# CAP_NET_RAW, 装了也抓不到包(docs/deployment.md § Built-in tools)。
+# CAP_NET_RAW, 装了也抓不到包(docs/tools.md § Built-in tools)。
 # just/shellcheck 让仓库自己的 justfile 与 lint 在容器内可跑。
 "$DOCKER" exec "$cid" sh -c '
   for t in rg fd patch zip less vi nano ssh rsync wget tree htop sqlite3 tmux crun; do

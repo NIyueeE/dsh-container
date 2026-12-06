@@ -88,7 +88,7 @@ Consequences:
 dsh ships an OTel-based feedback uploader. With the upstream default
 (`DSH_TELEMETRY_MODE=FEEDBACK_ONLY`), clicking 👍/👎 on a message exports the complete canonical
 session prefix up to that feedback (message text, tool arguments and results, workspace paths
-included) to `https://harness-telemetry.deepseeksvc.com/v1/logs`, regardless of the model
+included) to `https://dsh-otel-collector.deepseeksvc.com/v1/logs`, regardless of the model
 provider.
 
 This image defaults to **`DSH_TELEMETRY_MODE=DISABLED`** (set by the entrypoint): nothing leaves
@@ -146,7 +146,7 @@ Desktop does not support it at all. Treat in-container podman as an experimental
 in-container dev tool, not a guaranteed isolation primitive. The host flags which
 enable it (`--privileged`, unconfined seccomp, the unmasked `/proc`) weaken the container boundary
 itself, so enable them only when nested containers are actually needed. See
-[deployment.md](deployment.md) § In-container podman for the full host matrix and the
+[in-container-podman.md](in-container-podman.md) for the full host matrix and the
 rootful/`vfs` fallbacks.
 
 ## `~/.dsh` holds API keys
@@ -174,13 +174,13 @@ cannot reach it. Serving them is an explicit step. When you do:
 - **plain LAN publishing** (`"3081:3081"`): enable basic auth and keep the port behind the host
   firewall when unused;
 - **public HTTPS** (a host-side nginx in front): keep the container port on loopback and follow
-  [deployment.md](deployment.md) "Public deployment (nginx in front)"; rate limiting/banning and
+  [remote-access.md](remote-access.md) "Public deployment (nginx in front)"; rate limiting/banning and
   basic auth both stay on;
 - **or don't expose at all**: an SSH tunnel (`ssh -L 3081:127.0.0.1:3081 ...`) or a VPN
   (WireGuard/Tailscale) is the strongest option for a single user. It is also the only exposure
   mode in which DeepSeek **account sign-in** works: upstream accepts a loopback browser origin only,
   so the tunnel has to end in the browser and be reached as `http://localhost:3081` (see
-  [deployment.md](deployment.md) § DeepSeek account sign-in);
+  [remote-access.md](remote-access.md) § DeepSeek account sign-in);
 - if you front it with an external reverse proxy, forward the WebSocket upgrade headers
   (`Upgrade`/`Connection`) and raise the idle timeouts. Without them the UI's event streams
-  silently fail (see [deployment.md](deployment.md) for a working nginx example).
+  silently fail (see [remote-access.md](remote-access.md) for a working nginx example).

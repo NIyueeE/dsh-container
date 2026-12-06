@@ -6,7 +6,7 @@
 #
 # Networking: plain bridge networking; the host port is published on loopback
 # only (127.0.0.1:3081), so LAN/public exposure is an explicit step (see the
-# ports block and docs/deployment.md "Public deployment"). dsh web listens on
+# ports block and docs/remote-access.md "Public deployment"). dsh web listens on
 # 127.0.0.1 inside the container (upstream dsh rejects --host 0.0.0.0); Caddy
 # listens on 0.0.0.0:3081, preserves the browser Host/Origin, and forwards to
 # dsh on 127.0.0.1:3080. The first visit is redirected to dsh's launch token and
@@ -66,10 +66,10 @@ services:
     # default rootless networking needs the tap device). Without /dev/fuse,
     # `podman --storage-driver vfs ...` still works (slower).
     # Enabling these weakens the container boundary — see docs/security.md.
-    # See docs/deployment.md "In-container podman".
+    # See docs/in-container-podman.md.
     # Resource limits (--memory/--cpus) are NOT enforced inside nested
     # containers regardless of these flags (cgroup v2 constraint) — see
-    # docs/deployment.md § In-container podman.
+    # docs/in-container-podman.md.
     # Optional: change dsh's internal port (the exposed port stays 3081).
     # The entrypoint rejects --port 3081 (proxy conflict) and --port 0.
     # command: ["--port", "8080"]

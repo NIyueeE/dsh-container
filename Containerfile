@@ -86,7 +86,7 @@
 #     (上游 tag 与 main 均拒绝 --host 0.0.0.0: 上游有意为之的安全设计)
 #   - 遥测默认关闭: entrypoint 导出 DSH_TELEMETRY_MODE=DISABLED(可覆盖),
 #     dsh 的 OTel 反馈上传(上游默认 FEEDBACK_ONLY)不把会话数据发往
-#     harness-telemetry.deepseeksvc.com
+#     dsh-otel-collector.deepseeksvc.com
 #   - Caddy 反向代理监听 0.0.0.0:3081, 保留浏览器 Host/Origin 原样转发到 dsh 的
 #     127.0.0.1:3080(UI 资源压缩由 dsh 自带 webserver 的 gzip 承担); 并补两条
 #     缓存策略: / 与 /index.html 两个索引入口 no-store(动态启动清单),

@@ -23,9 +23,9 @@ container's writable layer and is lost on
 container recreation, so anything that must persist is installed at build time (or added via a
 child image). `rustfmt`/`clippy` are installed next to the minimal Rust profile for the same
 reason; `yq` is installed with `uv tool install` into `/opt/uv-tools` (see
-[deployment.md](deployment.md#installing-tools-that-persist) for why it is the Python `yq`). The
+[tools.md](tools.md#installing-tools-that-persist) for why it is the Python `yq`). The
 full rationale and the persistence matrix live in
-[deployment.md](deployment.md) § Built-in tools.
+[tools.md](tools.md) § Built-in tools.
 
 ## Toolchain versions float by design
 
