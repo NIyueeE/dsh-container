@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # dsh-container 镜像冒烟测试(唯一的重门): 端到端验证镜像身份与行为 ——
 # launch token 登录重定向、浏览器会话 cookie、Host/Origin/Sec-Fetch-Site 围栏、
-# 前端后处理、遥测默认关闭、工具链分层布局、内置常用工具、容器内 podman 运行期
-# 环境、supervisor 重启、basic auth、以及 provenance/OCI labels/平台的一致性。
+# 客户端产物、遥测默认关闭、工具链分层布局、内置常用工具、容器内 podman 运行期
+# 环境、supervisor 重启、登录页访问控制、以及 provenance/OCI labels/平台的一致性。
 # 由 .github/workflows/smoke.yml 调用(ci 的 main 重门与 publish 发布门共用同一份);
 # 本地 `just test` 走同一脚本。
 #
@@ -81,7 +81,9 @@ cookie_jar="$(mktemp)"
 cookie_relogin="$(mktemp)"
 auth_cookie_jar="$(mktemp)"
 auth_dsh_jar="$(mktemp)"
-trap '"$DOCKER" rm -f "$cid" "$auth_cid" "$proxy_cid" "$custom_cid" >/dev/null 2>&1 || true; rm -f "$cookie_jar" "$cookie_relogin" "$auth_cookie_jar" "$auth_dsh_jar"' EXIT  # ok: cleanup
+basic_jar="$(mktemp)"
+auth_tmp="$(mktemp -d)"
+trap '"$DOCKER" rm -f "$cid" "$auth_cid" "$proxy_cid" "$custom_cid" >/dev/null 2>&1 || true; rm -f "$cookie_jar" "$cookie_relogin" "$auth_cookie_jar" "$auth_dsh_jar" "$basic_jar"; rm -rf "$auth_tmp"' EXIT  # ok: cleanup
 
 CHECKS_FILE="$DIAG_DIR/checks.jsonl"
 : > "$CHECKS_FILE"
@@ -586,8 +588,8 @@ section "runtime.identity"
 
 section "supervisor.files"
 # supervisor 安全细节: launch token/Caddyfile 仅运行时用户可读;
-# Caddyfile 不再包含 header_up(不注入 cookie, 也不改写 Host/Origin), 但必须有
-# 登录重定向。
+# 未启用访问控制的 Caddyfile 不含 header_up(不注入 cookie, 也不改写 Host/Origin),
+# 但必须有登录重定向。
 "$DOCKER" exec "$cid" sh -c \
   '[ "$(stat -c %a /tmp/dsh-caddy/launch-token)" = "600" ] && [ "$(stat -c %a /tmp/dsh-caddy/Caddyfile)" = "600" ]' \
   || die "launch-token/Caddyfile permissions are not 0600"
@@ -770,9 +772,19 @@ index_restart="$(curl -fsS -b "$cookie_jar" http://127.0.0.1:3081/)" \
 [[ "$index_restart" != *"__DSH_TRANSPORT__"* ]] \
   || die "retired __DSH_TRANSPORT__ row reappeared after dsh web restart"
 
-section "auth.basic"
-# basic auth 模式: 未带凭据 401; 带凭据后浏览器完成 token 登录; root/API 200;
-# 受信任的 Host dsh.test 也必须能登录; WebSocket 只靠 dsh cookie(不要求 basic auth)。
+section "auth.login"
+# 访问控制模式(DSH_PROXY_USER + DSH_PROXY_PASSWORD): 浏览器被 302 到 /login
+# 账号密码页, 登录后签发代理会话 cookie; curl 与脚本仍可用 Authorization: Basic。
+# 断言分六组:
+#   1. 未登录: HTML 导航 302 /login(Location 不含 launch token), API 401,
+#      任何响应都不带 WWW-Authenticate(浏览器不会弹原生框);
+#   2. 登录页: 200 + CSP + 三个表单字段; 错误口令 200 且不建会话;
+#   3. 正确口令 303 + cookie(HttpOnly/SameSite=Lax/Path=/; 勾选保持登录才有
+#      Max-Age); 回跳只接受站内路径;
+#   4. 带会话 cookie 完成 token 登录, root/API 200; curl -u 同样走通;
+#      受信任的 Host dsh.test 也能登录; 未授权 Host 仍然 403;
+#   5. WebSocket 只靠 dsh cookie;
+#   6. 鉴权服务被杀后全站 502(fail-closed), supervisor 拉起后 /login 恢复 200。
 auth_cid="$("$DOCKER" run -d --rm --name dsh-smoke-auth -p 127.0.0.1:3082:3081 \
   -e DSH_HOME=/tmp/dsh-smoke-auth-home \
   -e DSH_PUBLIC_URL=http://127.0.0.1:3082/ \
@@ -784,33 +796,102 @@ auth_token=""
 for _ in $(seq 1 60); do
   auth_token="$("$DOCKER" logs "$auth_cid" 2>&1 | grep -o 'token=[A-Za-z0-9_-]*' | head -n1 | cut -d= -f2 || true)"  # ok: log-dump
   [ -n "$auth_token" ] && break
-  running "$auth_cid" || { "$DOCKER" logs --tail 30 "$auth_cid" >&2 || true; die "basic-auth container exited before printing a login token"; }  # ok: log-dump
+  running "$auth_cid" || { "$DOCKER" logs --tail 30 "$auth_cid" >&2 || true; die "access-control container exited before printing a login token"; }  # ok: log-dump
   sleep 2
 done
-[ -n "$auth_token" ] || { "$DOCKER" logs --tail 30 "$auth_cid" >&2 || true; die "no login token printed by the basic-auth container"; }  # ok: log-dump
+[ -n "$auth_token" ] || { "$DOCKER" logs --tail 30 "$auth_cid" >&2 || true; die "no login token printed by the access-control container"; }  # ok: log-dump
+login_code=""
 for _ in $(seq 1 60); do
-  curl -s -o /dev/null http://127.0.0.1:3082/ 2>/dev/null && break
-  running "$auth_cid" || { "$DOCKER" logs --tail 30 "$auth_cid" >&2 || true; die "basic-auth container exited before the proxy became ready"; }  # ok: log-dump
+  login_code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/login 2>/dev/null || true)"  # ok: probe-asserted-below
+  [ "$login_code" = "200" ] && break
+  running "$auth_cid" || { "$DOCKER" logs --tail 30 "$auth_cid" >&2 || true; die "access-control container exited before the login page became ready"; }  # ok: log-dump
   sleep 1
 done
-unauth="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/)"
-[ "$unauth" = "401" ] || die "basic-auth proxy returned $unauth without credentials, expected 401"
-unauth_body="$(curl -s http://127.0.0.1:3082/)"
-case "$unauth_body" in *token=*) die "unauthenticated 401 leaked the launch token" ;; esac
+[ "$login_code" = "200" ] || die "login page returned ${login_code:-none}, expected 200"
 
-# 浏览器流程: basic auth 之后 Caddy 302 到 token, dsh 303 Set-Cookie, 再 200。
-auth_open="$(curl -sS -L -u smoke:smoke-pass -c "$auth_cookie_jar" -b "$auth_cookie_jar" \
-  -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/)"
-[ "$auth_open" = "200" ] || die "basic-auth browser flow returned $auth_open, expected 200"
-auth_exchange="$(curl -sS -u smoke:smoke-pass -o /dev/null -w '%{http_code}' -c "$auth_cookie_jar" \
-  "http://127.0.0.1:3082/?token=$auth_token")"
-[ "$auth_exchange" = "303" ] || die "basic-auth token exchange returned $auth_exchange, expected 303"
-auth_root="$(curl -sS -u smoke:smoke-pass -b "$auth_cookie_jar" -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/)"
-[ "$auth_root" = "200" ] || die "basic-auth root with cookie returned $auth_root, expected 200"
-auth_api="$(curl -sS -u smoke:smoke-pass -b "$auth_cookie_jar" -o /dev/null -w '%{http_code}' -X POST \
+# 1. 未登录的浏览器与 API。
+nav_headers="$auth_tmp/nav_headers"
+nav_code="$(curl -s -o /dev/null -D "$nav_headers" -w '%{http_code}' -H 'Accept: text/html' http://127.0.0.1:3082/session/abc)"
+[ "$nav_code" = "302" ] || die "unauthenticated browser navigation returned $nav_code, expected 302 to /login"
+nav_location="$(grep -i '^location:' "$nav_headers" | tr -d '\r' | sed 's/^[Ll]ocation:[[:space:]]*//')"
+case "$nav_location" in
+  /login\?next=*) ;;
+  *) die "unauthenticated navigation went to '$nav_location', expected /login?next=..." ;;
+esac
+case "$nav_location" in *token=*) die "unauthenticated redirect leaked the launch token" ;; esac
+if grep -qi '^www-authenticate:' "$nav_headers"; then
+  die "unauthenticated response carries WWW-Authenticate (native dialog would appear)"
+fi
+unauth_api_headers="$auth_tmp/unauth_api_headers"
+unauth_api="$(curl -s -o /dev/null -D "$unauth_api_headers" -w '%{http_code}' -X POST \
   http://127.0.0.1:3082/api/settings/describe -H 'content-type: application/json' \
   --data '{"type":"client-request","rpcId":"1","method":"settings/describe","payload":{"args":{}}}')"
-[ "$auth_api" = "200" ] || die "basic-auth API with cookie returned $auth_api, expected 200"
+[ "$unauth_api" = "401" ] || die "unauthenticated API returned $unauth_api, expected 401"
+if grep -qi '^www-authenticate:' "$unauth_api_headers"; then
+  die "unauthenticated API carries WWW-Authenticate"
+fi
+
+# 2. 登录页与错误口令。
+login_headers="$auth_tmp/login_headers"
+login_body="$(curl -s -D "$login_headers" http://127.0.0.1:3082/login)"
+grep -qi '^content-security-policy:.*default-src' "$login_headers" || die "login page lacks a Content-Security-Policy"
+grep -qi '^cache-control:.*no-store' "$login_headers" || die "login page is cacheable"
+for field in 'name="username"' 'name="password"' 'name="remember"'; do
+  case "$login_body" in *"$field"*) ;; *) die "login page is missing $field" ;; esac
+done
+case "$login_body" in *token=*) die "login page leaked the launch token" ;; esac
+wrong_headers="$auth_tmp/wrong_headers"
+wrong_code="$(curl -s -o /dev/null -D "$wrong_headers" -w '%{http_code}' -X POST \
+  -d 'username=smoke&password=wrong-password' http://127.0.0.1:3082/login)"
+[ "$wrong_code" = "200" ] || die "wrong password returned $wrong_code, expected the form back (200)"
+if grep -qi '^set-cookie:' "$wrong_headers"; then
+  die "a failed login set a session cookie"
+fi
+
+# 3. 正确口令: 会话 cookie 的属性、"保持登录"、站内回跳。
+login_ok_headers="$auth_tmp/login_ok_headers"
+login_ok="$(curl -s -o /dev/null -D "$login_ok_headers" -w '%{http_code}' -X POST \
+  -d 'username=smoke&password=smoke-pass&remember=1' 'http://127.0.0.1:3082/login?next=%2Fsession%2Fabc' \
+  -c "$auth_cookie_jar")"
+[ "$login_ok" = "303" ] || die "correct password returned $login_ok, expected 303"
+login_ok_location="$(grep -i '^location:' "$login_ok_headers" | tr -d '\r' | sed 's/^[Ll]ocation:[[:space:]]*//')"
+[ "$login_ok_location" = "/session/abc" ] || die "login redirected to '$login_ok_location', expected /session/abc"
+session_cookie="$(grep -i '^set-cookie:' "$login_ok_headers" | tr -d '\r' | sed 's/^[Ss]et-[Cc]ookie:[[:space:]]*//')"
+for attribute in 'HttpOnly' 'SameSite=Lax' 'Path=/' 'Max-Age=2592000'; do
+  case "$session_cookie" in *"$attribute"*) ;; *) die "session cookie lacks $attribute: $session_cookie" ;; esac
+done
+session_only_headers="$auth_tmp/session_only_headers"
+curl -s -o /dev/null -D "$session_only_headers" -X POST \
+  -d 'username=smoke&password=smoke-pass' 'http://127.0.0.1:3082/login?next=%2F%2Fevil.test'
+session_only_cookie="$(grep -i '^set-cookie:' "$session_only_headers" | tr -d '\r' | sed 's/^[Ss]et-[Cc]ookie:[[:space:]]*//')"
+case "$session_only_cookie" in *Max-Age*) die "an unchecked remember box must not persist the cookie" ;; esac
+offsite_location="$(grep -i '^location:' "$session_only_headers" | tr -d '\r' | sed 's/^[Ll]ocation:[[:space:]]*//')"
+[ "$offsite_location" = "/" ] || die "an off-site next redirected to '$offsite_location', expected /"
+
+# 4. 带会话 cookie 的浏览器流程: Caddy 302 到 token, dsh 303 Set-Cookie, 再 200。
+auth_open="$(curl -sS -L -b "$auth_cookie_jar" -c "$auth_cookie_jar" \
+  -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/)"
+[ "$auth_open" = "200" ] || die "session-cookie browser flow returned $auth_open, expected 200"
+auth_exchange="$(curl -sS -o /dev/null -w '%{http_code}' -b "$auth_cookie_jar" -c "$auth_cookie_jar" \
+  "http://127.0.0.1:3082/?token=$auth_token")"
+[ "$auth_exchange" = "303" ] || die "session-cookie token exchange returned $auth_exchange, expected 303"
+auth_root="$(curl -sS -b "$auth_cookie_jar" -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/)"
+[ "$auth_root" = "200" ] || die "session-cookie root returned $auth_root, expected 200"
+auth_api="$(curl -sS -b "$auth_cookie_jar" -o /dev/null -w '%{http_code}' -X POST \
+  http://127.0.0.1:3082/api/settings/describe -H 'content-type: application/json' \
+  --data '{"type":"client-request","rpcId":"1","method":"settings/describe","payload":{"args":{}}}')"
+[ "$auth_api" = "200" ] || die "session-cookie API returned $auth_api, expected 200"
+
+# curl -u 兼容: 不带会话 cookie, 只带 Authorization: Basic 也必须走通。
+# 用独立的 cookie jar: dsh 的会话 cookie 绑定 authority, 混用会让下面的
+# dsh.test 流程带着 127.0.0.1:3082 的 cookie 去请求另一个 authority。
+basic_open="$(curl -sS -L -u smoke:smoke-pass -c "$basic_jar" -b "$basic_jar" \
+  -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/)"
+[ "$basic_open" = "200" ] || die "curl -u browser flow returned $basic_open, expected 200"
+basic_wrong="$(curl -sS -u smoke:wrong-password -o /dev/null -w '%{http_code}' -X POST \
+  http://127.0.0.1:3082/api/settings/describe -H 'content-type: application/json' \
+  --data '{"type":"client-request","rpcId":"1","method":"settings/describe","payload":{"args":{}}}')"
+[ "$basic_wrong" = "401" ] || die "curl -u with a wrong password returned $basic_wrong, expected 401"
 
 # 显式信任的 Host dsh.test: 登录与 API 都必须 200(同时覆盖 Caddy 允许列表和
 # dsh --trusted-host 两侧一致)。
@@ -823,10 +904,28 @@ auth_dsh_api="$(curl -sS -u smoke:smoke-pass -H 'Host: dsh.test' -b "$auth_dsh_j
   --data '{"type":"client-request","rpcId":"1","method":"settings/describe","payload":{"args":{}}}')"
 [ "$auth_dsh_api" = "200" ] || die "trusted Host dsh.test API returned $auth_dsh_api, expected 200"
 auth_evil="$(curl -sS -u smoke:smoke-pass -o /dev/null -w '%{http_code}' -H 'Host: evil.test' http://127.0.0.1:3082/)"
-[ "$auth_evil" = "403" ] || die "untrusted Host on basic-auth proxy returned $auth_evil, expected 403"
+[ "$auth_evil" = "403" ] || die "untrusted Host on the access-control proxy returned $auth_evil, expected 403"
+auth_evil_login="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: evil.test' http://127.0.0.1:3082/login)"
+[ "$auth_evil_login" = "403" ] || die "untrusted Host reached the login page ($auth_evil_login), expected 403"
 
-# WebSocket: 浏览器不保证给升级请求带 Authorization, 所以 Caddy 对 WS 路径不做
-# basic auth; dsh 的 SameSite=Strict cookie 仍是唯一凭据。
+# Caddyfile 走 forward_auth; 不含 basicauth、bcrypt 哈希, 也不含明文口令(凭据只在
+# 环境变量里, 由 dsh-web 传给鉴权服务)。grep -F 配 "\$2a\$" 在 sh 里是字面的
+# `$2a$`, 避免把 $ 当成行尾锚点(正则写法 `$2[aby]$` 永远匹配不到 bcrypt 字段)。
+"$DOCKER" exec "$auth_cid" sh -c '
+  f=/tmp/dsh-caddy/Caddyfile
+  grep -q forward_auth "$f" && ! grep -q basicauth "$f" &&
+  ! grep -qF "\$2a\$" "$f" && ! grep -qF "\$2b\$" "$f" && ! grep -qF "\$2y\$" "$f" &&
+  ! grep -qF "smoke-pass" "$f"
+' || die "the access-control Caddyfile does not use forward_auth, or still carries basicauth/bcrypt/the password"
+# Caddy 只补 X-Forwarded-Proto(外层 TLS 终结时用它决定 cookie 的 Secure); 不改写
+# Host/Cookie —— 那会破坏 Host 围栏与 dsh 自己的会话。
+"$DOCKER" exec "$auth_cid" sh -c '
+  f=/tmp/dsh-caddy/Caddyfile
+  [ "$(grep -c header_up "$f")" = "2" ] && ! grep -qE "header_up[[:space:]]+(Host|Cookie)" "$f"
+' || die "the access-control Caddyfile rewrites Host/Cookie, or has unexpected header_up lines"
+
+# 5. WebSocket: 浏览器不保证给升级请求带代理凭据, 所以 Caddy 对 WS 路径不做代理
+# 鉴权; dsh 的 SameSite=Strict cookie 仍是唯一凭据。
 ws() { curl -sS --http1.1 -i --max-time 3 -o /tmp/dsh-smoke-ws.out \
   -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
   -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
@@ -837,7 +936,68 @@ ws_denied="$(ws -H 'Host: dsh.test')"
 case "$ws_denied" in *'401 Unauthorized'*) ;; *) die "WebSocket without cookie returned: $ws_denied" ;; esac
 rm -f /tmp/dsh-smoke-ws.out
 
-# 只设置 basic auth 一半变量时必须 fail closed, 不能静默裸奔。
+# 5b. 外层 TLS 终结: 转发 X-Forwarded-Proto: https 时会话 cookie 必须带 Secure。
+xfp_headers="$auth_tmp/xfp_headers"
+xfp_code="$(curl -s -o /dev/null -D "$xfp_headers" -w '%{http_code}' -X POST \
+  -H 'X-Forwarded-Proto: https' -d 'username=smoke&password=smoke-pass' http://127.0.0.1:3082/login)"
+[ "$xfp_code" = "303" ] || die "https-forwarded login returned $xfp_code, expected 303"
+grep -qi '^set-cookie:.*; Secure' "$xfp_headers" \
+  || die "a login behind X-Forwarded-Proto: https did not mark the cookie Secure"
+
+# 5c. 登出: 只接受 POST(跨站链接/图片不能登出), 清掉 cookie 后重新要求登录。
+logout_get="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/logout)"
+[ "$logout_get" = "405" ] || die "GET /logout returned $logout_get, expected 405"
+logout_headers="$auth_tmp/logout_headers"
+logout_code="$(curl -s -o /dev/null -D "$logout_headers" -b "$auth_cookie_jar" -c "$auth_cookie_jar" \
+  -X POST -w '%{http_code}' http://127.0.0.1:3082/logout)"
+[ "$logout_code" = "303" ] || die "POST /logout returned $logout_code, expected 303"
+grep -qi '^set-cookie:.*Max-Age=0' "$logout_headers" || die "logout did not clear the session cookie"
+after_logout="$(curl -s -o /dev/null -w '%{http_code}' -b "$auth_cookie_jar" -H 'Accept: text/html' http://127.0.0.1:3082/)"
+[ "$after_logout" = "302" ] || die "after logout the browser was not redirected to /login ($after_logout)"
+
+# 6. fail-closed: 鉴权服务挂掉时 Caddy 必须 502(不能放行), supervisor 随后拉起它。
+#    pkill 匹配进程命令行里的 proxy-auth.mts; `[.]` 让模式文本本身不被匹配到
+#    (既不会杀掉执行它的 sh, 也不会杀掉外层 smoke 的 bash)。
+fail_closed="$("$DOCKER" exec "$auth_cid" sh -c 'pkill -f "proxy-auth[.]mts"; sleep 0.2; for i in 1 2 3 4 5; do curl -s --noproxy "*" -o /dev/null -w "%{http_code}" http://127.0.0.1:3081/login; echo; done' 2>/dev/null | grep -c '^502$' || true)"  # ok: probe-asserted-below
+[ "$fail_closed" -ge 1 ] || die "requests did not fail closed (502) while the proxy auth service was down"
+login_back=""
+for _ in $(seq 1 20); do
+  login_back="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/login 2>/dev/null || true)"  # ok: probe-asserted-below
+  [ "$login_back" = "200" ] && break
+  sleep 1
+done
+[ "$login_back" = "200" ] || die "the login page did not come back after the proxy auth service was killed (last: ${login_back:-none})"
+# 先捕获再匹配: `docker logs | grep -q` 在 pipefail 下会被 SIGPIPE 变成 141。
+auth_log="$("$DOCKER" logs "$auth_cid" 2>&1 || true)"  # ok: log-dump
+case "$auth_log" in
+  *'proxy auth exited; restarting'*) ;;
+  *) die "the supervisor did not log a proxy auth restart" ;;
+esac
+
+# 会话密钥落盘在 $DSH_HOME: 鉴权服务重启(以及 dsh 重启)后旧会话仍然有效。
+session_after="$("$DOCKER" exec "$auth_cid" sh -c 'stat -c %a /tmp/dsh-smoke-auth-home/container-proxy-auth/secret')"
+[ "$session_after" = "600" ] || die "the proxy auth secret is not 0600 (got $session_after)"
+auth_root_after="$(curl -sS -b "$auth_cookie_jar" -c "$auth_cookie_jar" -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/)"
+[ "$auth_root_after" = "200" ] || die "the proxy session did not survive the auth restart ($auth_root_after)"
+
+# 6b. HEALTHCHECK 必须跟着鉴权服务走: SIGSTOP 让它不应答但不退出(supervisor 不会
+#     重启它), 探针要失败; SIGCONT 后必须恢复健康。
+"$DOCKER" exec "$auth_cid" pkill -STOP -f 'proxy-auth[.]mts' \
+  || die "could not stop the proxy auth service"
+if "$DOCKER" exec "$auth_cid" /usr/local/bin/healthcheck >/dev/null 2>&1; then
+  "$DOCKER" exec "$auth_cid" pkill -CONT -f 'proxy-auth[.]mts' >/dev/null 2>&1 || true  # ok: cleanup
+  die "healthcheck passed while the proxy auth service was stopped"
+fi
+"$DOCKER" exec "$auth_cid" pkill -CONT -f 'proxy-auth[.]mts' \
+  || die "could not resume the proxy auth service"
+health_after=""
+for _ in $(seq 1 10); do
+  if "$DOCKER" exec "$auth_cid" /usr/local/bin/healthcheck >/dev/null 2>&1; then health_after=ok; break; fi
+  sleep 1
+done
+[ "$health_after" = "ok" ] || die "healthcheck stayed unhealthy after the proxy auth service resumed"
+
+# 只设置访问控制一半变量时必须 fail closed, 不能静默裸奔。
 if timeout 30 "$DOCKER" run --rm --name dsh-smoke-partial-auth \
     -e DSH_HOME=/tmp/dsh-smoke-partial-home \
     -e DSH_PROXY_USER=smoke \
