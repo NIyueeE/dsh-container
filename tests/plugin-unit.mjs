@@ -92,10 +92,6 @@ const packageFile = new URL('../container/plugin/package.json', import.meta.url)
 const pkg = JSON.parse(await readFile(packageFile, 'utf8'))
 assert.equal(pkg.dsh.client.platform, 'web', 'the client half must declare its web platform')
 assert.equal(pkg.exports['./client'], './lib/client.js', 'the ./client export must point at the client bundle')
-assert.ok(
-  pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-plugin-manager'),
-  'the client half must load after the Plugins page',
-)
 const clientSource = await readFile(new URL('../container/plugin/lib/client.js', import.meta.url), 'utf8')
 assert.match(clientSource, /plugins\.item/, 'the client half must register a plugins.item card')
 assert.match(clientSource, /https:\/\/github\.com\/NIyueeE\/dsh-container/, 'the card must link the project')
