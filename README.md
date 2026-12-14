@@ -37,7 +37,7 @@ sudo systemctl enable --now dsh.service
 Both examples publish `127.0.0.1:3081` and mount one volume at `/home/dsh`. The user layer
 (`~/.dsh`, caches, user-installed tools) survives image upgrades; the system layer comes from
 the image. The first visit is redirected to dsh's launch token, and the browser keeps the session
-cookie from then on, so there is no separate login form.
+cookie from then on. Access control, when enabled, adds a separate account/password page in front of it.
 
 ## What's inside
 
@@ -48,7 +48,7 @@ cookie from then on, so there is no separate login form.
 | Agent CLI tools | ripgrep, fd, python3, zip/unzip, tmux, sqlite3, ssh, editors, `jq`, and a diagnostics set (`dig`/`nc`/`socat`/`strace`/`nft`), baked into the system layer, so a fresh container never re-downloads them; the full inventory and the persistence rules are in [docs/tools.md](docs/tools.md) |
 | Nested containers | podman in-container (rootless) with `XDG_RUNTIME_DIR`, subuid/subgid and the network/sysctl defaults preconfigured; the host runtime must allow unprivileged user namespaces + `/dev/fuse` + `/dev/net/tun` and must not mask the container's `/proc` (`--security-opt unmask=ALL`, Quadlet `Unmask=ALL`, Docker `systempaths=unconfined`); resource limits (`--memory`/`--cpus`) inside nested containers are not enforced (cgroup v2 constraint); see [docs/in-container-podman.md](docs/in-container-podman.md) |
 | dsh | Built from the official source tag into `/opt/deepseek-harness` (`DSH_TAG` pinnable; `latest` builds the newest upstream tag, the only one the smoke gate verifies); no runtime auto-update |
-| Exposure | Caddy reverse proxy (`0.0.0.0:3081` → dsh's `127.0.0.1:3080`); preserves the browser `Host`/`Origin`, redirects the first visit to dsh's login token, and keeps optional basic auth |
+| Exposure | Caddy reverse proxy (`0.0.0.0:3081` → dsh's `127.0.0.1:3080`); preserves the browser `Host`/`Origin`, redirects the first visit to dsh's login token, and keeps an optional account/password login page |
 | Supervisor | `dsh web` auto-restarts on exit; `docker exec dsh dsh-restart` restarts it manually |
 | Remote compatibility | One container-adapt plugin (`container/plugin/`, mounted via `dsh --patch`): writes dsh's launch token for the proxy login redirect (the browser holds the session cookie), hides the headless-hostile "Open config file" button (`describe` reports no local document), and registers a built-in card on the Plugins page |
 | Observability | OCI labels, `HEALTHCHECK` (validates expected unauthenticated statuses on 3080 + 3081) |
@@ -77,8 +77,9 @@ simplification triggers are in [docs/upstream-contract.md](docs/upstream-contrac
 - Port model: `dsh web` listens on `127.0.0.1:3080` (upstream rejects `--host 0.0.0.0`); the exposed port is `3081`, published on host loopback by the examples.
 - Host/Origin fence: Caddy forwards the browser `Host`/`Origin` unchanged, so dsh's `/api` fence is real. External authorities must be listed in
   `DSH_TRUSTED_HOST` (or derived from `DSH_PUBLIC_URL`), and Caddy 403s every other Host, which stops DNS rebinding.
-- Basic auth: anyone who can reach `3081` can log in, so set `DSH_PROXY_USER`/`DSH_PROXY_PASSWORD` together and keep the port firewalled;
-  `/api/remote.mux` is exempt and authenticates on the `SameSite=Strict` session cookie.
+- Access control: anyone who can reach `3081` can log in, so set `DSH_PROXY_USER`/`DSH_PROXY_PASSWORD` together and keep the port firewalled.
+  Browsers then get an account/password page at `/login` and a signed session cookie ("Keep me signed in on this machine" = 30 days, otherwise a 12-hour browser-session cookie);
+  scripts can still send `Authorization: Basic`. `/api/remote.mux` is exempt and authenticates on dsh's `SameSite=Strict` session cookie.
 - Session held by the browser: a first visit without a cookie is 302'd to dsh's launch token; dsh sets the cookie and nothing is injected
   server side. DeepSeek account sign-in still needs a loopback origin (an SSH tunnel), see [docs/remote-access.md](docs/remote-access.md).
 - Streams and payload: SSE/WebSocket pass through unbuffered (verified against Caddy 2.6) with the 2 s heartbeat intact. A cold page load is
@@ -96,7 +97,7 @@ covers the rest.
 
 | Variable | Default | Description |
 |---|---|---|
-| `DSH_PROXY_USER` / `DSH_PROXY_PASSWORD` | *(empty)* | Basic auth on the exposed proxy (recommended for any non-loopback deployment); set both or neither. `/api/remote.mux` is exempt and uses the dsh session cookie |
+| `DSH_PROXY_USER` / `DSH_PROXY_PASSWORD` | *(empty)* | Account/password login page on the exposed proxy (recommended for any non-loopback deployment); set both or neither. `/api/remote.mux` is exempt and uses the dsh session cookie |
 | `DSH_PUBLIC_URL` | `http://127.0.0.1:3081/` | Browser-facing root advertised to dsh/agent context and used by the launch-token URL. Set it to the real external URL for LAN/public; it grants no trust |
 | `DSH_TRUSTED_HOST` | *(empty; derived from `DSH_PUBLIC_URL`)* | Comma-separated extra authorities (host or host:port) accepted by dsh's fence and Caddy's Host allowlist |
 | `DSH_TELEMETRY_MODE` | `DISABLED` | OTel feedback-upload policy; `FEEDBACK_ONLY` restores the upstream default (uploads on explicit feedback), `DISABLED` keeps the OTel path local. It does **not** control the DeepSeek session-log contributor ([security.md](docs/security.md)) |

@@ -16,8 +16,30 @@ then use the new port. To move dsh's internal port, pass `command: ["--port", "8
 port), a missing value, and non-numeric or out-of-range values.
 
 **Container exits with "DSH_PROXY_USER and DSH_PROXY_PASSWORD must be set together"**
-Basic auth is enabled only when both variables are set. The supervisor (`dsh-web`) refuses to start
-when just one is present, instead of silently leaving the proxy unauthenticated. Set both or remove both.
+Access control is enabled only when both variables are set. The supervisor (`dsh-web`) refuses to
+start when just one is present, instead of silently leaving the proxy unauthenticated. Set both or
+remove both.
+
+**Every request returns 502 after enabling access control**
+The proxy-auth service is down, and Caddy fails closed while it is: there is no open fallback.
+(The one path that skips the check, `/api/remote.mux`, still answers `401` without dsh's own
+cookie, and a Host outside the allowlist still gets `403`.) `dsh-web` restarts the service within
+about two seconds, and the container HEALTHCHECK reports unhealthy while it stays down. If it keeps
+exiting, the container log carries the `[proxy-auth]` line (an unreadable session secret, for
+example).
+
+**The login page says "Too many sign-in attempts in progress"**
+Either the global budget of 60 failed sign-ins per minute is used up, or four sign-ins are being
+checked at once (the derivation concurrency cap). Both answer `429`; the budget case clears when
+the one-minute window rolls over (the right password is refused until then, too), and the
+concurrency case clears as soon as a check finishes. Per-source delay tops out at 5 s and never
+locks anyone out permanently. The container log records every failed attempt with its source
+address.
+
+**Signing out, and allowed usernames**
+Sign out by sending `POST /logout` (a GET is refused with `405`, so a link or image on another site
+cannot sign you out); it clears `dsh-proxy-session` and redirects to `/login`. `DSH_PROXY_USER` may
+only contain `[A-Za-z0-9_.@-]`; the supervisor refuses to start otherwise.
 
 **Browser shows "dsh web authentication required"**
 The first visit without a `dsh-auth-*` cookie should redirect to `/?token=...`. If you see the 401
@@ -121,15 +143,14 @@ Whether a repeat visit is nearly free depends on caching:
   account-onboarding screen that uses them opens.
 
 Server-side, dsh re-gzips the combined bundle on every request (there is no compressed-output
-cache): ≈0.2 s of CPU per cold request on a 20-core host. With basic auth enabled, Caddy caches a
-verified credential, so steady-state requests cost ~2-3 ms. The first request after a Caddy
-restart or cache expiry
-pays one full bcrypt verification (measured **1.47 s** at the default cost 14, longer on a slow
-host), which is why opening the UI can stall for a second or two right after startup. For anything
-beyond the LAN, put an authenticated TLS reverse proxy in front.
+cache): ≈0.2 s of CPU per cold request on a 20-core host. With access control enabled, a request
+that carries a valid `dsh-proxy-session` cookie costs one HMAC check in the proxy-auth service;
+only the login itself runs scrypt (about 0.1 to 0.2 s). `curl -u` is verified once and cached in
+memory for a minute. For anything beyond the LAN, put an authenticated TLS reverse proxy in front.
 
-`/api/remote.mux` (the WebSocket upgrade) is deliberately exempt from basic auth: browsers do not
-reliably attach `Authorization` to WebSocket handshakes. It is authenticated by the browser's
-`SameSite=Strict` session cookie, so enable basic auth without breaking live agent output. If the
-WebSocket returns `401`, the browser has no valid session cookie (log in again); if it returns
-`403`, the Host is not in the allowlist or the Origin is not the request authority.
+`/api/remote.mux` (the WebSocket upgrade) is deliberately exempt from proxy authentication:
+browsers do not reliably attach credentials to WebSocket handshakes. It is authenticated by the
+browser's `SameSite=Strict` dsh session cookie, so enable access control without breaking live
+agent output. If the WebSocket returns `401`, the browser has no valid session cookie (log in
+again); if it returns `403`, the Host is not in the allowlist or the Origin is not the request
+authority.

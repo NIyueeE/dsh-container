@@ -29,13 +29,19 @@ full rationale and the persistence matrix live in
 
 ## Toolchain versions float by design
 
-Exactly three things in the build are pinned, and none of them exist to make rebuilds bit-identical:
+Exactly three things in the image build are pinned, and none of them exist to make rebuilds
+bit-identical:
 
 | Pin | Why it stays |
 |---|---|
 | `DSH_TAG` | release identity: image tag, Release page, and built dsh source always name the same upstream tag; pnpm and the dependency tree follow from it (`packageManager`, `pnpm-lock.yaml`) |
 | action commit SHAs | supply-chain hardening for the workflows (Dependabot maintains them) |
 | actionlint/zizmor image digests | the same, for the static gates |
+
+Outside the image, the light gate pins its own TypeScript toolchain (`typescript` +
+`@types/node` in `tests/validate-static.sh`): the type-check must not drift with a registry
+release, and that pair never enters the image. It is the fourth deliberate pin, and the only one
+that costs the first `just lint` an npm registry fetch.
 
 Everything else follows whatever upstream ships at build time. This is safe because users consume
 one immutable digest: that digest is built once, smoke-tested by the heavy gate (which runs against

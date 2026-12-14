@@ -5,11 +5,14 @@
 ```
 AGENTS.md                # guidelines for agents working on this repo
 Containerfile            # image build (Debian slim + node/pnpm + rust/uv + podman/crun/caddy/gh + baked agent CLI tools + source-built dsh + entrypoint)
+tsconfig.json            # strict TypeScript config for container/proxy-auth*.mts + tests/proxy-auth-unit.mts
 container/
   entrypoint.sh          # entrypoint: HOME restoration, rustup-home ownership self-heal, XDG_RUNTIME_DIR provisioning, --port parsing, then exec dsh-web
   dsh-web.sh             # stack supervisor: starts dsh web with the container-adapt plugin overlay, waits for/reconciles the launch token, runs the Caddy proxy with login redirect, auto-restarts both
   dsh-restart.sh         # restart dsh web inside the container, installed as /usr/local/bin/dsh-restart
   healthcheck.sh         # container HEALTHCHECK: dsh web + Caddy expected unauthenticated statuses, installed as /usr/local/bin/healthcheck
+  proxy-auth.mts         # proxy login page and session check (TypeScript, run by node), installed as /opt/dsh-container-proxy-auth/proxy-auth.mts: a separate process on a unix socket, asked by Caddy's forward_auth when DSH_PROXY_USER + DSH_PROXY_PASSWORD are set
+  proxy-auth-brand.mts   # the upstream wordmark and check icon, copied verbatim from ui-primitives (path data unchanged); imported by proxy-auth.mts
   plugin/                # container-adapt plugin at /opt/dsh-container-plugin: host half (launch-token writer, settings-document button hide) and client half (built-in Plugins page card)
 examples/
   compose.yaml           # Docker Compose example (pulls the image)
@@ -17,7 +20,8 @@ examples/
 tests/
   smoke.sh               # the heavy gate: end-to-end image test, writes smoke-diagnostic.{json,md} (also `just test`)
   plugin-unit.mjs        # container-adapt plugin contract (launch token, Config, logger, client card execution)
-  validate-static.sh     # single-source light gate (shellcheck, plugin, docs, compose/quadlet) used by CI + publish + just lint
+  proxy-auth-unit.mts    # proxy auth contract on a temporary unix socket (login page, sessions, Basic, next validation, throttling)
+  validate-static.sh     # single-source light gate (shellcheck, plugin, proxy-auth type-check + unit test, docs, compose/quadlet) used by CI + publish + just lint; provisions typescript/@types/node on first run
   validate-workflows.sh  # actionlint + zizmor in digest-pinned containers
   validate-docs.py       # doc link resolution + README/README.zh parity
   semver.mjs             # shared semver key for dsh-v* tags
@@ -52,7 +56,7 @@ justfile                 # build / debug / restart / test / lint recipes
 Run before committing (the CI runs the same checks):
 
 ```sh
-just lint                     # tests/validate-static.sh --no-runtime (shellcheck, plugin, docs)
+just lint                     # tests/validate-static.sh --no-runtime (shellcheck, plugin, proxy-auth tsc + unit test, docs; first run needs npm)
 tests/validate-static.sh      # full CI static gate (adds compose/quadlet; needs docker + sudo/systemd)
 just --list                    # justfile parses
 ```
@@ -100,7 +104,9 @@ What must hold: zero console/page errors, every `__DSH_BOOT__.entries` entry act
 boot logs `web boot: N entries did not activate`), the Plugins page showing the "Container
 adaptation" card and its detail page with the project link, and the settings panel opening without
 the "Open config file" action (the plugin reports `hasDocument:false`; no `__DSH_TRANSPORT__` row is
-injected).
+injected). With `DSH_PROXY_USER`/`DSH_PROXY_PASSWORD` set on that instance, also open `/login`: the
+page renders in the browser's light or dark scheme, a wrong password shows the error line, and a
+correct one lands back on the address that was requested.
 
 ## CI lanes
 

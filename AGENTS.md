@@ -23,8 +23,8 @@ release label.
 | Path | Purpose |
 |---|---|
 | `Containerfile` | Image build: Debian slim base, Node 24 + pnpm, static `landlock-run`, image-owned rust/uv toolchain, podman/crun/Caddy/gh, baked agent CLI + diagnostics tools, source-built dsh (`/opt/deepseek-harness`), entrypoint |
-| `container/` | `entrypoint.sh`, the `dsh-web` supervisor, `dsh-restart.sh`, `healthcheck.sh`, and `plugin/`: the single container-adaptation point (launch token, hidden settings-document button, Plugins card; no build-time post-processing) |
-| `tests/` | `smoke.sh` (**the only heavy gate**, fails closed), `validate-static.sh` (single-source light gate), `validate-docs.py`, `plugin-unit.mjs`, the shared semver helpers |
+| `container/` | `entrypoint.sh`, the `dsh-web` supervisor, `dsh-restart.sh`, `healthcheck.sh`, `proxy-auth.mts` + `proxy-auth-brand.mts` (the proxy login page and session check, TypeScript, a separate process), and `plugin/`: the single in-process adaptation point (launch token, hidden settings-document button, Plugins card; no build-time post-processing) |
+| `tests/` | `smoke.sh` (**the only heavy gate**, fails closed), `validate-static.sh` (single-source light gate), `validate-docs.py`, `plugin-unit.mjs`, `proxy-auth-unit.mts`, the shared semver helpers |
 | `.github/workflows/` | `ci.yml` (light gate + heavy admission), `smoke.yml` (**the only heavy gate**; never tags, pushes, comments, or writes the repository), `publish.yml` (`push: tags: ['dsh-v*']` is the **only** release trigger), `upstream-tag.yml` (watcher), `maintenance.yml` |
 | `docs/`, `examples/` | User-facing guides (English) and the Compose/Quadlet deployment examples; per-file roles in [docs/development.md](docs/development.md#directory-structure) |
 
@@ -62,9 +62,16 @@ and fails unless every remaining tag and child manifest resolves (`validate-stat
    to dsh without rewriting headers or injecting cookies. The plugin writes the launch token to
    `/tmp/dsh-caddy/launch-token`; `dsh-web` waits only for that file, then regenerates the Caddyfile and
    `caddy reload`s only when the token rotated (content change, not mtime; issue #12). The Caddyfile lives in
-   `/tmp/dsh-caddy/Caddyfile` (mode 600; it holds the token and the bcrypt hash, so failure paths must not print
+   `/tmp/dsh-caddy/Caddyfile` (mode 600; it holds the token, so failure paths must not print
    it). `dsh web` is restarted when it exits, the browser cookie survives (signing secret on the volume),
    `--no-open` is appended unless passed, and `dsh-restart` restarts it without restarting the container.
+6. With `DSH_PROXY_USER` + `DSH_PROXY_PASSWORD` set (both or neither), `dsh-web` first starts
+   `node /opt/dsh-container-proxy-auth/proxy-auth.mts` on `/tmp/dsh-caddy/proxy-auth.sock` and waits for its
+   `/health`, then generates a Caddyfile that routes `/login` and `/logout` to it and puts every other path
+   (except `/api/remote.mux`) behind `forward_auth`. A browser without a session is redirected to `/login`;
+   `Authorization: Basic` still works. When that process is down Caddy answers **502** for every request that
+   goes through the auth check (`/api/remote.mux` still reaches dsh, and a Host outside the allowlist is still
+   403): never add an open fallback. It is proxy-layer code, not a `container/plugin/` plugin.
 
 ### Hard constraints from upstream dsh (do not fight these)
 
@@ -72,7 +79,7 @@ and fails unless every remaining tag and child manifest resolves (`validate-stat
   listens on `127.0.0.1` here, and the Caddy proxy is the exposure mechanism.
 - **The `/api` browser-trust fence checks headers only** (`Host`/`Origin`/`sec-fetch-site`), never the TCP
   source address: Caddy **preserves** the browser `Host`/`Origin` and rejects any Host not named through
-  `--trusted-host` with `403`. Never present this as "secure by default"; basic auth is the recommended control.
+  `--trusted-host` with `403`. Never present this as "secure by default"; the proxy login page is the recommended control.
 - **The settings-document affordance is gated on the page authority**: the browser creates its controller only
   when `$host.isLoopback` is true, and the plugin hides the button everywhere by wrapping
   `settingsController.describe` so `settings/describe` reports `hasDocument: false`. The change needs no
@@ -119,9 +126,17 @@ Image tags, gates, repair dispatch, release notes: [docs/releasing.md](docs/rele
   and never upgrade tools by mutating the volume; the image owns the toolchain.
 - **In-image toolchain versions float on purpose. Do not pin them.** Do not add `pkg=version` pins, a Node patch
   pin, a `yq==` constraint, installer checksums, or a Dependabot `docker` entry as "hardening", and do not describe
-  builds as bit-reproducible (rebuilds are not). Keep the three deliberate pins: `DSH_TAG` (release identity),
-  action commit SHAs, and the actionlint/zizmor image digests; `BASE_IMAGE`/`RUST_TOOLCHAIN`/`UV_VERSION` stay
-  one-off build args, not CI surface ([docs/build.md](docs/build.md#toolchain-versions-float-by-design)).
+  builds as bit-reproducible (rebuilds are not). Keep the three deliberate image-build pins: `DSH_TAG` (release
+  identity), action commit SHAs, and the actionlint/zizmor image digests; `BASE_IMAGE`/`RUST_TOOLCHAIN`/`UV_VERSION`
+  stay one-off build args, not CI surface ([docs/build.md](docs/build.md#toolchain-versions-float-by-design)).
+  The one pin outside the image is the light gate's `typescript` + `@types/node` pair in
+  `tests/validate-static.sh`: it must not drift with a registry release, it never enters the image, and it is the
+  reason a first `just lint` needs the npm registry.
+- **The proxy login page follows upstream, not taste.** `container/proxy-auth.mts` is TypeScript with no
+  hand-written framework: the page is server-rendered HTML with inline CSS, like upstream's own pre-login pages
+  (`remote-connection/src/login-page.ts`, `anonymous/`), the CSS uses upstream's `--dsw-*` tokens with their real
+  values from `ui-theme`, the checkbox rules come from `ui-primitives`, and the wordmark is copied verbatim from
+  `ui-primitives/BrandWordmark.tsx`. Do not invent a logo, a slogan, or new colors; copy upstream.
 - **`dsh` has passwordless sudo** (`%sudo ALL=(ALL) NOPASSWD:ALL`): uid 1000 can reach root, so treat the
   container root as reachable by the agent.
 - **podman serves in-container rootless work**: subuid/subgid carry the `dsh` range exactly once per file, with
@@ -136,9 +151,11 @@ Image tags, gates, repair dispatch, release notes: [docs/releasing.md](docs/rele
   everywhere. The proxy binds `0.0.0.0:3081` because it differs from dsh's port; do not reintroduce container-IP
   binding tricks. The examples publish host loopback (`127.0.0.1:3081:3081`); LAN/public exposure is explicit.
 - **Remote access is proxy-only**: Caddy is the only exposure path. Do not add host-trust bypasses or reintroduce
-  Host/Origin rewriting; basic auth (`DSH_PROXY_USER` + `DSH_PROXY_PASSWORD`, set together or the supervisor
+  Host/Origin rewriting; the proxy login page (`DSH_PROXY_USER` + `DSH_PROXY_PASSWORD`, set together or the supervisor
   refuses to start) is the access control, external authorities are named by `DSH_TRUSTED_HOST` or derived from
-  `DSH_PUBLIC_URL`, and Caddy's Host allowlist rejects everything else. DeepSeek account sign-in still requires a
+  `DSH_PUBLIC_URL`, and Caddy's Host allowlist rejects everything else. The credentials stay out of the Caddyfile,
+  the session secret lives in `$DSH_HOME/container-proxy-auth/secret` (0600), and failed logins are delayed and
+  budgeted rather than locked out. DeepSeek account sign-in still requires a
   loopback browser origin (SSH tunnel), so do not promise otherwise; [docs/remote-access.md](docs/remote-access.md).
 - **Keep examples and docs in sync with code.** Changing ports, env vars, defaults, or entrypoint behavior
   requires updating `container/entrypoint.sh` header, `Containerfile` comments, `examples/compose.yaml` +
@@ -154,12 +171,13 @@ just lint / lint-workflows         # tests/validate-static.sh --no-runtime / act
 ```
 
 `just lint` runs the same gate as CI minus the docker/systemd-only compose/quadlet checks and needs `shellcheck`
-locally (it fails loudly). Releasing is tag-driven: a `dsh-v*` push only, and `workflow_dispatch` repairs a
+locally plus, on the first run, the npm registry for the TypeScript pair (both fail loudly). Releasing is tag-driven: a `dsh-v*` push only, and `workflow_dispatch` repairs a
 tag; see [docs/releasing.md](docs/releasing.md).
 
 ## Validation checklist before committing
 
 1. `just lint` (`tests/validate-static.sh --no-runtime`): shell syntax, `shellcheck`, plugin contract + JS syntax,
+   proxy auth strict type-check (`tsc`, `tsconfig.json`) and unit test,
    docs links/parity, removed auto-update remnants (CI runs it without `--no-runtime`, adding compose/quadlet).
    `shellcheck --severity=warning` must be zero output; annotate a false positive with `# shellcheck disable=`.
 2. `just lint-workflows`: actionlint and zizmor must both be zero output. Do not silence workflow errors; use
@@ -171,7 +189,8 @@ tag; see [docs/releasing.md](docs/releasing.md).
    be **302** to `/?token=...` (matching `dsh web`'s printed token), following it must set an `HttpOnly;
    SameSite=Strict` cookie and return **200**, `POST /api/settings/describe` must return **200 with the cookie and
    401 without it**, a `Host` outside the allowlist and a foreign `Origin` must return **403**, a trusted Host must
-   return 200. With basic auth set, the same flow must return **401 without credentials and succeed with them**,
+   return 200. With access control set, the same flow must redirect a browser to `/login`, return **401 without a
+   session** (with no `WWW-Authenticate`), succeed after the form login and also with `curl -u`,
    `/api/remote.mux` must still answer `101` with only the cookie, setting one auth variable must exit nonzero, and
    one container with `HTTP_PROXY`/`NODE_USE_ENV_PROXY=1` must prove the `--noproxy` probes. Always test in the built image.
 6. If you touched the container-adapt plugin (the `Config` field, the client half, the overlay), run
@@ -179,4 +198,10 @@ tag; see [docs/releasing.md](docs/releasing.md).
    `@dsh-container/adapt` boot row in the served index, the Plugins card and project link rendering (headless
    browser; [docs/development.md](docs/development.md#verifying-a-plugin-change-in-a-headless-browser)), the
    plugin's `ctx.logger` line in the container log, and no inline image ≥ 100 KiB in the combined bundle.
-7. Full gate: `just test IMAGE TAG [PLATFORM]` wraps `tests/smoke.sh` (needs the image's build tag and platform).
+7. If you touched `container/proxy-auth.mts` or the access-control branch of `dsh-web.sh`, run
+   `just lint` (it type-checks and runs `tests/proxy-auth-unit.mts`), and in the built image the smoke `auth.login` assertions: `/login` 200 with
+   the three form fields and a CSP, a wrong password sets no cookie, a correct one sets an `HttpOnly;
+   SameSite=Lax; Path=/` cookie, no response carries `WWW-Authenticate`, an off-site `next` lands on `/`, `curl -u`
+   still works, and killing the auth process makes every request that goes through the auth check **502** until the
+   supervisor restarts it (`/api/remote.mux` keeps its own dsh session check).
+8. Full gate: `just test IMAGE TAG [PLATFORM]` wraps `tests/smoke.sh` (needs the image's build tag and platform).
