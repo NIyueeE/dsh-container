@@ -25,8 +25,9 @@ test image="ghcr.io/niyueee/dsh-container:local" tag="latest" platform="linux/am
     DOCKER={{container}} tests/smoke.sh {{image}} --expect-dsh-tag {{tag}} --expect-platform {{platform}}
 
 # 本地静态门禁: 与 CI 的 validate job 共用 tests/validate-static.sh 的
-# --no-runtime 模式(shell syntax/lint、插件契约、文档、移除项残留检查;
-# 跳过需要 docker/systemd 的 compose/quadlet)。shellcheck 缺失时明确失败。
+# --no-runtime 模式(shell syntax/lint、插件契约、代理鉴权的类型检查与单测、文档、
+# 移除项残留检查; 跳过需要 docker/systemd 的 compose/quadlet)。shellcheck 缺失
+# 时明确失败; 首次运行要用 npm registry 装检查用 TypeScript。
 lint:
     tests/validate-static.sh --no-runtime
 

@@ -19,7 +19,8 @@ injects the `__DSH_TRANSPORT__` row that used to lift it, so those two tags lose
 non-loopback access. Upstream removed the gate itself in `0.2.1-alpha.3`. The contract is written
 against `dsh-v0.2.1-rc.2` and stays valid for later tags unless a check reports drift; item 5
 changed shape in `0.2.3-alpha.1`, where the launch URL moved from `Connection` to the
-`host-authentication-token` plugin, and the container plugin now accepts both sources.
+`host-authentication-token` plugin. The container plugin reads that event only: `Connection`
+dropped `authenticatedUrl()` in 0.3.0, and the image follows only the newest tag.
 
 When a contract item changes, update this document and the affected enforcement point in
 `container/*.sh`, and adjust `tests/smoke.sh` when the behavior itself changed. The smoke suite is
@@ -30,11 +31,11 @@ make a failing release pass.
 
 | # | Item | Upstream location (`dsh-v0.2.1-rc.2`) | Why this image needs it | Enforcement |
 |---|---|---|---|---|
-| 1 | Header-based `/api` trust fence (checks `Host`/loopback/`trustedHosts`, `Origin`, `sec-fetch-site`) | `packages/client/connection/src/api-request-trust.ts` | Caddy preserves the browser `Host`/`Origin` and is the only exposure path; `dsh-web` passes `--trusted-host` for the authorities derived from `DSH_PUBLIC_URL`/`DSH_TRUSTED_HOST`, and Caddy rejects any other Host with `403` before the request reaches dsh. The index token exchange itself does not apply the API fence, so the proxy-side Host allowlist is mandatory. The image never rewrites Host/Origin or injects cookies | smoke: 302 login redirect, 200 with session cookie, 401 without, untrusted `Host` 403, untrusted `Origin` 403, `Sec-Fetch-Site: cross-site` 403, trusted `Host` 200 |
+| 1 | Header-based `/api` trust fence (checks `Host`/loopback/`trustedHosts`, `Origin`, `sec-fetch-site`) | `packages/client/connection/src/api-request-trust.ts` | Caddy preserves the browser `Host`/`Origin` and is the only exposure path; `dsh-web` passes `--trusted-host` for the authorities derived from `DSH_PUBLIC_URL`/`DSH_TRUSTED_HOST`, and Caddy rejects any other Host with `403` before the request reaches dsh. The index token exchange itself does not apply the API fence, so the proxy-side Host allowlist is mandatory. The image never rewrites Host/Origin or injects dsh's session cookie; with access control enabled the proxy sets its own `dsh-proxy-session` cookie | smoke: 302 login redirect, 200 with session cookie, 401 without, untrusted `Host` 403, untrusted `Origin` 403, `Sec-Fetch-Site: cross-site` 403, trusted `Host` 200 |
 | 2 | `dsh web` accepts `--port`, `--trusted-host`, and `--public-url` | `apps/cli` arg pass-through + `packages/bundle/web-app/src/startup.ts` | `container/entrypoint.sh` parses `--port`; `container/dsh-web.sh` adds `--trusted-host` for each configured authority and always passes `--public-url` (the flag exists from 0.2.1-alpha.3 on). dsh still binds `127.0.0.1`; upstream rejects `--host 0.0.0.0` by design | smoke: the stack starts with `--port`/`--trusted-host`/`--public-url`; a trusted host answers 200 |
 | 3 | `dsh web` accepts `--no-open` | same | `container/dsh-web.sh` appends `--no-open` (the container has no browser) | smoke: the container starts headless and prints the login URL (no browser is launched) |
 | 4 | `dsh` launcher accepts root `--patch <file>` (used as `--patch <overlay> --profile web`; the `web` alias rejects parent flags by design) | `apps/cli/src/args.ts` | `container/dsh-web.sh` mounts the plugin overlay with the root flag combination; the `web` alias would be rejected by `rejectParentOptions` | smoke: `dsh --patch <overlay>` boots (the image always starts with the container overlay) |
-| 5 | A `webserver/entry-url` entry carrying the process launch token (up to 0.2.2: `Connection.authenticatedUrl()`) | `packages/host/authentication-token/src/index.ts` (0.2.3+); `packages/client/connection/src/rpc.ts` (≤ 0.2.2) | The container-adapt plugin reads the process launch token from the login URL `host-authentication-token` contributes as the `dsh web` entry (and falls back to `Connection.authenticatedUrl()` on older tags), then writes `/tmp/dsh-caddy/launch-token`; Caddy redirects a browser without a session cookie to `/?token=...`, and dsh sets the browser-held session cookie. `ctx.webServer.port` is the other dependency (legacy path) | smoke: Caddy redirects to the plugin-written token, the exchange sets the session cookie |
+| 5 | A `webserver/entry-url` entry carrying the process launch token | `packages/host/authentication-token/src/index.ts` (0.2.3+; `Connection.authenticatedUrl()` was removed in 0.3.0) | The container-adapt plugin reads the process launch token from the login URL `host-authentication-token` contributes as the `dsh web` entry, then writes `/tmp/dsh-caddy/launch-token`; Caddy redirects a browser without a session cookie to `/?token=...`, and dsh sets the browser-held session cookie | smoke: Caddy redirects to the plugin-written token, the exchange sets the session cookie |
 | 6 | `settings/describe` hardcodes `hasDocument: true`, and the browser `SettingsDocumentAction` renders nothing unless its describe mirror reports `hasDocument: true` | `packages/api/settings-controller/src/index.ts` + `packages/client/ui-settings-general/src/client/SettingsDocumentAction.tsx` | The container-adapt plugin wraps the `settingsController` instance's `describe` so it reports `hasDocument: false` (Gateway resolves remote methods dynamically at invoke time, via `Reflect.get(callReceiver, 'describe')` + `Reflect.apply`, so an instance property shadowing the prototype works). The headless-hostile "Open settings document" button (no upstream fallback; would spawn the native text-editor command into nothing) never renders. No client code, no download endpoint | smoke: `settings/describe` reports `hasDocument:false`, the settings download endpoint is gone, `__DSH_TRANSPORT__` is absent |
 | 7 | `session-telemetry-otel` reads its `mode` from `process.env.DSH_TELEMETRY_MODE` (upstream default `FEEDBACK_ONLY`) | `packages/bundle/base/cordis.patch.yml` | `container/entrypoint.sh` defaults `DSH_TELEMETRY_MODE=DISABLED` so nothing leaves the container unless the user opts in; if upstream renames the variable or stops wiring it, that default silently stops working and the upstream default (upload the session prefix on explicit feedback) applies | smoke: the dsh process runs with `DSH_TELEMETRY_MODE=DISABLED` |
 
@@ -48,9 +49,10 @@ Notes:
   therefore rejects an untrusted Host **before** the login redirect; without that, a DNS-rebinding
   page could obtain a cookie for its own authority (useless for the API, but still a credential).
 - The remaining plugin dependencies are upstream API shapes, not built bundle strings. The client
-  bundles are upstream artifacts after this image's build post-processing (large inline images
-  extracted, esbuild minification), which is also why the delivered build record must match the
-  delivered artifacts (`refresh-build-record.mjs` after both steps).
+  bundles are upstream's own build output: the image applies no post-processing, so the delivered
+  `.dsh-build` record matches the delivered artifacts by construction. Upstream already minifies its
+  client bundles (whitespace and comments; identifiers stay readable) and emits client images under
+  `packages/*/*/lib/assets/`, served by its `/plugins/<package>/assets/...` route.
 
 ## Warning-level items (never fail the check)
 
@@ -83,9 +85,10 @@ Notes:
    only remaining `isLoopback` consumer is the settings-document controller, which
    `hasDocument: false` already hides. Upstream's own insecure-context `randomUuid()` is used
    as-is; no polyfill is injected.
-4. The served client bundles are minified and contain no inline image ≥ 100 KiB: the eight account
-   onboarding illustrations are served from `/container-assets/<content-hash>` with `immutable`
-   caching, and the delivered `.dsh-build` record matches the delivered artifacts.
+4. The served client bundles are upstream's compressed output and contain no inline image ≥ 100 KiB:
+   the account-onboarding illustrations are real files under `packages/*/*/lib/assets/`, served from
+   `/plugins/<package>/assets/<content-hash>` with `immutable` caching, and the delivered
+   `.dsh-build` record matches the delivered artifacts (the image has no post-processing step).
 5. `settings/describe` reports `hasDocument: false` (the plugin wraps the controller's
    `describe`), so the browser never renders the "Open settings document" button;
    `/download/settings.yaml` is served by nothing; the path falls through to the SPA fallback
@@ -110,9 +113,8 @@ never a patch. Review the rows below whenever upstream ships a breaking release.
 | New explicit trust switch / deployment-mode env | smoke: untrusted `Host`/`Origin` must still 403 | publish refuses (smoke red) → diagnostics on the tracker issue | human (entrypoint + `dsh-web.sh` + this document) |
 | CLI flags / ports / login-flow changes | smoke: the stack must start and the login redirect must work | publish refuses; the failing check names the broken step | human (security posture: no workaround) |
 | Fence moves to transport-level trust (unix socket, `SO_PEERCRED`, shared secret) | smoke 200/401/403 assertions | publish refuses → tag deleted by cleanup → diagnostics artifact | human (redesign: Caddy mTLS / unix socket, or an upstream trusted-proxy proposal) |
-| Client bundle integrity checks (SRI / startup checksum) | smoke payload assertions | publish refuses | human (the build post-processing must preserve or recompute whatever the check covers) |
+| Client bundle integrity checks (SRI / startup checksum) | smoke payload assertions | publish refuses | human (the image ships upstream artifacts unmodified, so the check must hold on upstream's own output) |
 | Session cookie bound to client fingerprint | smoke session assertions | publish refuses | human |
-| Client build/concatenation changes break post-processing | smoke payload assertions | publish refuses | human (re-anchor the build-time post-processing) |
 
 Notes:
 
@@ -128,7 +130,8 @@ Notes:
   around it would be a security anti-pattern; the correct paths are an upstream trusted-proxy
   proposal or an image-side redesign.
 - Detection coverage: every behavioral assertion the smoke suite makes today (302 login redirect /
-  cookie 200 / direct 401 / untrusted-Host 403 / untrusted-Origin 403, payload post-processing,
+  cookie 200 / direct 401 / untrusted-Host 403 / untrusted-Origin 403, payload size and no large
+  inline image,
   session survival, `no-store`) maps to a row above. If a future tightening affects behavior
   outside these assertions, neither detection layer sees it, which is why a human reviews this
   matrix.
@@ -143,7 +146,7 @@ the outcome is recorded in the commit and in the Adaptation review log below.
 
 | Our adaptation | Upstream change that simplifies it | How to detect | Simplification action |
 |---|---|---|---|
-| Build post-processing: `extract-inline-assets.js` (large inline images → served files) + `minify-client.mjs` (esbuild) | Upstream emits large image assets as files instead of inlining them, or minifies its own client bundles | grep an upstream client bundle for `data:image/…;base64` blobs; check the client build config for a minifier | Drop the now-redundant script + its Containerfile step and relax the matching smoke assertion (the "no inline image ≥ 100 KiB" assertion stays as long as it holds) |
+| ~~Build post-processing~~ (fired at `dsh-v0.3.0-rc.1`) | Upstream emits large image assets as files instead of inlining them **and** minifies its own client bundles | grep an upstream client bundle for `data:image/…;base64` blobs; check the client build config for a minifier | Done: the three scripts, their Containerfile step, the `/container-assets` route and the esbuild pin are deleted; the smoke "no inline image ≥ 100 KiB" assertion stays as a regression guard on upstream's output |
 | Caddy launch-token login redirect (plugin `launch-token` writer + Caddy `redir`) | Upstream ships a headless/auto-login session mechanism (static cookie file / `--session-cookie`-style flag / pre-seeded signing secret), or a stable login URL that needs no token file | grep upstream CLI flags and connection startup for non-browser auth entry points | Drop the token writer and Caddy redirect; let users open the printed token URL (or the official mechanism); simplify `dsh-web.sh` state/reload |
 | Hidden settings-document button (`describe` wrapper in the plugin) | Upstream adds a headless fallback for `openSettingsDocument` (`{opened:false, path}` like `openAgentPresetDirectory`), a config knob to hide the action, or moves the document into the right-sidebar preview (`dsh-resource://file/...` infrastructure already exists) | read upstream `settings-controller` return types and `SettingsDocumentAction` client code | Delete the wrapper (`forceNoSettingsDocument`) from the plugin; adjust contract item 6 and the smoke describe assertions |
 | Plugins page card (client half `lib/client.js` + `dsh.client`) | Upstream auto-lists non-bundle/overlay plugins in the built-in section, or provides a metadata/card API for them | inspect `plugins.item`, the plugin inventory, and the overlay entry's package metadata | Delete the client half and its `dsh.client`/`plugins.item` metadata; keep the host half |
@@ -163,6 +166,7 @@ now tag-driven and has no agent, so the review is recorded here by hand whenever
 | Tag | Scope | Outcome |
 |---|---|---|
 | `dsh-v0.1.7-alpha.1` | 1299-commit diff vs `dsh-v0.1.6-alpha.2`; all simplification triggers re-checked by hand (`tests/contract.sh`: 9 pass / 0 miss / 1 warn) | **No simplification fires at the time.** The browser-side loopback gate was still patched then; the transport row and the `documentPath` flip described in that review are historical and were removed when the support floor moved to 0.2.1-alpha.3; no headless `openSettingsDocument` fallback landed; `DSH_TELEMETRY_MODE` still gates `session-telemetry-otel`; upstream still rejects `--host 0.0.0.0`. Two gaps found and closed: the index is also served at `/index.html` (the Caddy `@index` rule matches both entries) and the telemetry mapping had no static anchor (the telemetry item above) |
+| `dsh-v0.3.0-rc.1` | 2652-commit diff vs `dsh-v0.2.3-alpha.2`; all simplification triggers re-checked by hand | **Three simplifications fire.** Upstream minifies its client bundles (tsdown `minify: { compress: false, mangle: false }`, since 0.2.3-alpha.1) and emits client images as `lib/assets` files served from `/plugins/<package>/assets/...`, so `extract-inline-assets.js`, `minify-client.mjs`, `refresh-build-record.mjs`, the `/container-assets` route and the esbuild pin are deleted; `Connection.authenticatedUrl()` is gone, so the pre-0.2.3 token fallback and the `connection` inject are deleted too. **Not fired:** no headless `openSettingsDocument` fallback, no settings-document config knob, no non-browser login mechanism, and no automatic Plugins card for overlay entries (the client half stays). Doc correction: upstream rejects only the wildcard `--host`; concrete non-loopback literals are supported (the image still listens on loopback behind Caddy by design) |
 
 ## Update protocol
 
@@ -171,10 +175,9 @@ When a publish fails, or a smoke run reports a failing check, work through:
 1. Read the upstream diff (`git diff --name-only <old>..<new>`) and identify which contract item
    changed and why. The failing check id in `smoke-diagnostic.json` names the assertion.
 2. For the plugin's upstream API anchors (items 5-6), re-anchor the dependency against the new
-   contract. The only thing that runs after `build:official` is the post-processing in
-   `container/plugin/scripts/` (image extraction → minification → build-record refresh), and it
-   must leave a matching record behind. Rewriting upstream build artifacts is **not** part of this
-   repository's adaptation surface.
+   contract. Nothing in the image rewrites upstream build artifacts: the client payload is upstream's
+   own output, so a payload regression is fixed upstream or by an explicitly agreed image-side step,
+   never by an improvised patch.
 3. For items 1-4 and 7, do **not** improvise a workaround; report the drift for human review.
    These define the image's security posture, CLI contract, or telemetry default.
 4. Update this document so it describes the new reality, and adjust `tests/smoke.sh` if the

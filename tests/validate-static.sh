@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 静态门禁(单一来源): ci.yml 的 light job(以及 publish.yml 复用的同一条)、
-# 本地 `just lint` 都跑这一套。轻门只做静态检查, 永不构建镜像。
+# 本地 `just lint` 都跑这一套。轻门只做静态检查(含 TypeScript 类型检查与鉴权
+# 服务的单元测试), 永不构建镜像; 首次运行需要 npm registry 装检查用工具链。
 #
 # 用法:
 #   tests/validate-static.sh                 # 完整(CI; 需要 docker + sudo/systemd)
@@ -37,9 +38,27 @@ echo "== container-adapt plugin contract and JS syntax"
 node tests/plugin-unit.mjs
 node --check container/plugin/index.js
 node --check container/plugin/lib/client.js
-node --check container/plugin/scripts/extract-inline-assets.js
-node --check container/plugin/scripts/minify-client.mjs
-node --check container/plugin/scripts/refresh-build-record.mjs
+echo "== proxy auth strict type-check and unit test"
+# 代理鉴权服务是 TypeScript(strict 加一组额外开关, 见 tsconfig.json)。检查用工具链
+# 不在镜像里: 按精确版本装进缓存目录、装一次后复用, 版本号进目录名 —— 否则改了版本
+# 也不会重装, 会静默跑旧 tsc。
+#   1. tsc --noEmit: 纯类型检查;
+#   2. 同一份源码 emit 到临时目录再跑单元测试 —— 不依赖 runner 的 Node 能否直接跑 .ts。
+TSC_VERSION=7.0.2
+TYPES_NODE_VERSION=24.19.5
+tsc_prefix="${XDG_CACHE_HOME:-$HOME/.cache}/dsh-container-ts-$TSC_VERSION-node$TYPES_NODE_VERSION"
+if [ ! -x "$tsc_prefix/node_modules/.bin/tsc" ]; then
+  command -v npm >/dev/null 2>&1 || { echo "validate-static: npm is required to provision typescript@$TSC_VERSION" >&2; exit 1; }
+  npm install --prefix "$tsc_prefix" --no-fund --no-audit --ignore-scripts --save-exact \
+    "typescript@$TSC_VERSION" "@types/node@$TYPES_NODE_VERSION" >/dev/null \
+    || { echo "validate-static: cannot provision typescript@$TSC_VERSION and @types/node@$TYPES_NODE_VERSION" >&2; exit 1; }
+fi
+tsc="$tsc_prefix/node_modules/.bin/tsc"
+"$tsc" --noEmit -p tsconfig.json --typeRoots "$tsc_prefix/node_modules/@types"
+emit_dir="$(mktemp -d)"
+trap 'rm -rf "$emit_dir"' EXIT
+"$tsc" -p tsconfig.json --noEmit false --outDir "$emit_dir" --typeRoots "$tsc_prefix/node_modules/@types"
+node "$emit_dir/tests/proxy-auth-unit.mjs"
 node --check tests/newest-tag.mjs tests/semver.mjs tests/newest-upstream.mjs tests/compare-tags.mjs
 # semver 稳定版必须高于同核心预发布版; 预发布版在没有稳定版时才是最新。
 [ "$(NEW_TAG=dsh-v0.2.1 EXISTING=$'dsh-v0.2.1\ndsh-v0.2.1-rc.2' node tests/newest-tag.mjs)" = "true" ] \

@@ -37,17 +37,56 @@ because that file contains the token.
 Access control still lives at the proxy/network edge:
 
 - anyone who can reach port `3081` can complete the login and gets a fully authenticated session;
-  enable basic auth (`DSH_PROXY_USER` + `DSH_PROXY_PASSWORD`, set together or the supervisor refuses
-  to start) for any non-loopback deployment, or put the port behind a VPN/authenticated proxy;
-- `/api/remote.mux` (the WebSocket upgrade) is exempt from basic auth because browsers do not
-  reliably attach `Authorization` to WebSocket handshakes; it is authenticated by the browser's
-  `SameSite=Strict` session cookie, which a cross-site page cannot send. All other paths still
-  require basic auth when it is configured;
+  enable access control (`DSH_PROXY_USER` + `DSH_PROXY_PASSWORD`, set together or the supervisor
+  refuses to start) for any non-loopback deployment, or put the port behind a VPN/authenticated
+  proxy;
+- `/api/remote.mux` (the WebSocket upgrade) is exempt from proxy authentication because browsers do
+  not reliably attach credentials to WebSocket handshakes; it is authenticated by the browser's
+  `SameSite=Strict` session cookie, which a cross-site page cannot send. Every other path goes
+  through the proxy session check when access control is configured, except `/login` and `/logout`,
+  which the auth service serves itself;
 - dsh itself binds `127.0.0.1:3080`, and that port is not published. Caddy on `0.0.0.0:3081` is the
   only path into the container; a direct request to `127.0.0.1:3080` from inside the container
   still gets `401` without the session cookie;
-- `3081` is plain HTTP. Terminate TLS in front of it (the docs include an nginx example); the outer
-  proxy must also add `Secure` to the cookie (`proxy_cookie_flags ~ secure`), because dsh sees HTTP.
+- `3081` is plain HTTP. Terminate TLS in front of it (the docs include an nginx example) and forward
+  `X-Forwarded-Proto: https`; dsh's own cookie also needs `Secure` from the outer proxy
+  (`proxy_cookie_flags ~ secure`), because dsh sees HTTP.
+
+### Access control is a login page, not a browser dialog
+
+With `DSH_PROXY_USER` and `DSH_PROXY_PASSWORD` set, a browser without a session is redirected to
+`/login`, an account/password page served by the proxy-auth service (`container/proxy-auth.mts`, a
+separate process on a unix socket, never a published port, so nothing outside the container can
+connect to it). The page has no scripts and no external resources, sends
+`Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self';
+base-uri 'none'; frame-ancestors 'none'`, and follows the browser's light or dark preference. A
+correct login sets
+`dsh-proxy-session` (`HttpOnly; SameSite=Lax; Path=/`) and redirects back to the address the browser
+asked for. The "Keep me signed in on this machine" box chooses the lifetime: 30 days with a
+persistent cookie, or a browser-session cookie signed for 12 hours.
+
+- The session value is `v1.<payload>.<HMAC-SHA256>`. The signing key is derived from a 32-byte secret
+  in `$DSH_HOME/container-proxy-auth/secret` (mode 0600) and the current credentials, so changing the
+  password invalidates every session, and so does deleting the secret file.
+- Passwords are checked with scrypt and a constant-time comparison. The username and password are
+  compared as one value, so a wrong username and a wrong password look identical.
+- Failed logins are slowed per source (250 ms, doubling up to 5 s) and counted against a global
+  budget of 60 failures per minute; past that every sign-in attempt answers `429` until the window
+  rolls over (at most a minute), even with the right password. Nothing is locked out permanently,
+  and the per-source delay tops out at 5 s. A sustained flood of wrong passwords can make the login
+  page briefly unavailable, which is the price of bounding the guess rate.
+- The post-login redirect accepts only a path on this origin; anything else lands on `/`.
+- Scripts and API clients can still send `Authorization: Basic` on every request; verified results
+  are cached in memory for a minute.
+- When the proxy-auth process is down, Caddy answers `502` for every request that goes through the
+  auth check: there is no open fallback. (`/api/remote.mux` still reaches dsh, which answers `401`
+  without its own session cookie; a Host outside the allowlist still gets `403`.) `dsh-web`
+  restarts the process, and the container HEALTHCHECK fails while it stays down.
+- Sign out by sending `POST /logout` (a plain GET is refused, so a link or image on another site
+  cannot sign you out); it clears the cookie and redirects to `/login`.
+- The credentials never reach the Caddyfile or any argv. Both processes inherit the container
+  environment, but Caddy only ever talks to the auth service over the unix socket.
+- `DSH_PROXY_USER` may only contain `[A-Za-z0-9_.@-]`; the supervisor refuses to start otherwise.
 
 `DSH_PUBLIC_URL` is advertisement only: it sets the printed/agent-visible URL and the initial
 launch-token URL, and it grants no trust. The browser-visible authority must still be named by
@@ -68,11 +107,11 @@ profile's plugin configuration, `~/.dsh/profiles/<profile>/cordis.patch.yml`, wi
 
 Consequences:
 
-- Enable basic auth on the proxy for any non-loopback deployment, and set both variables: a
+- Enable access control on the proxy for any non-loopback deployment, and set both variables: a
   half-configured auth block must never silently start open. Without it, anyone who can reach
   `3081` can log in.
 - Keep the host firewall closed for `3081` unless LAN access is actually needed; for anything beyond
-  the LAN, put an authenticated TLS reverse proxy (e.g. Caddy + basic auth) or an SSH tunnel in
+  the LAN, put an authenticated TLS reverse proxy (nginx or Caddy with its own auth) or an SSH tunnel in
   front. There is still no TLS on `3081` itself.
 - DeepSeek account sign-in still requires a loopback browser origin. The browser hands
   `window.location.origin` to dsh, and the platform only accepts `http://localhost:<port>`,
@@ -153,8 +192,8 @@ supply-chain trust boundary.
 ## Remote access
 
 The proxy is published on host loopback only (`127.0.0.1:3081`); serving other machines is an
-explicit step. LAN publishing (`"3081:3081"`) needs basic auth and a closed host firewall. Public
-HTTPS keeps the port on loopback with nginx in front, which handles rate limiting, basic auth, the
-upgrade headers and the idle timeouts. An SSH tunnel or VPN is strongest for one user, and the only
+explicit step. LAN publishing (`"3081:3081"`) needs access control and a closed host firewall. Public
+HTTPS keeps the port on loopback with nginx in front, which handles rate limiting, the upgrade
+headers and the idle timeouts. An SSH tunnel or VPN is strongest for one user, and the only
 mode where DeepSeek account sign-in works: dsh takes a loopback browser origin only, so the tunnel
 ends at `http://localhost:3081`. See [remote-access.md](remote-access.md).

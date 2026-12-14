@@ -22,10 +22,10 @@ docker compose logs dsh | grep 'dsh web:'
 ```
 
 Open `http://127.0.0.1:3081/` and follow the Web UI wizard to configure a model (API key) and pick
-a working directory under `/home/dsh` (dsh creates folders there as needed). There is no separate
-login form. The first visit is redirected to dsh's launch token, dsh sets an `HttpOnly;
-SameSite=Strict` session cookie, and the browser holds it. The network edge can still require basic
-auth (`DSH_PROXY_USER`/`DSH_PROXY_PASSWORD`); see [security.md](security.md).
+a working directory under `/home/dsh` (dsh creates folders there as needed). No dsh account is needed
+for this step. The first visit is redirected to dsh's launch token, dsh sets an `HttpOnly;
+SameSite=Strict` session cookie, and the browser holds it. The network edge can still require an
+account/password login (`DSH_PROXY_USER`/`DSH_PROXY_PASSWORD`); see [security.md](security.md).
 
 Images are published by `dsh-v*` release tags that match upstream dsh tags; `:latest` points to
 the most recent release.
@@ -36,9 +36,9 @@ the most recent release.
   and forwards to dsh on `127.0.0.1:3080`. dsh's `/api` fence accepts loopback and the authorities
   named by `DSH_TRUSTED_HOST` (the image derives it from `DSH_PUBLIC_URL`); Caddy rejects any other
   Host with `403`. For LAN/public, set `DSH_PUBLIC_URL` to the browser-facing URL, add
-  `DSH_TRUSTED_HOST` if you use more than one authority, and enable basic auth (see
+  `DSH_TRUSTED_HOST` if you use more than one authority, and enable access control (see
   [security.md](security.md)):
-  - plain LAN publishing: change the mapping to `"3081:3081"` (basic auth is mandatory once the
+  - plain LAN publishing: change the mapping to `"3081:3081"` (access control is mandatory once the
     port leaves loopback; see security.md);
   - container-only (not reachable from the host): just don't publish the port.
 - Data persistence: the `dsh-home` volume is mounted on the whole `/home/dsh` directory. The volume
@@ -74,7 +74,7 @@ Open `http://127.0.0.1:3081/` (default `PublishPort=127.0.0.1:3081:3081`). The f
 redirected to dsh's launch token, and the browser keeps the session cookie from then on.
 
 - `PublishPort=127.0.0.1:3081:3081` is the loopback default from §2; for plain LAN publishing use
-  `PublishPort=3081:3081` and enable basic auth.
+  `PublishPort=3081:3081` and enable access control.
 - The `dsh-home` volume covers the whole `/home/dsh` (same persistence model as Compose); for
   host-visible storage replace it with a bind mount owned by uid 1000. For user-level rootless
   podman, put the file in `~/.config/containers/systemd/` and set `WantedBy=default.target`.

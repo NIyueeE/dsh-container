@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // 容器适配插件的单元验证(无镜像、无网络): 断言"只靠代码就能钉住"的契约 ——
-//   1. launch token 文件按 0600 原子写出(Caddy 的登录重定向依赖它);
+//   1. launch token 文件按 0600 原子写出(Caddy 的登录重定向依赖它), token 只从
+//      webserver/entry-url 事件取(0.3.0 已无 Connection.authenticatedUrl);
 //   2. Config 是 Standard Schema 校验器: 默认值/覆写生效, 非法输入被拒;
-//   3. /container-assets 路由按内容哈希服务抽出的图片(immutable 缓存头),
-//      并且拒绝未知名/路径穿越;
-//   4. 日志走 ctx.logger, 且自接的 exporter 只放行本插件自己的行
+//   3. 日志走 ctx.logger, 且自接的 exporter 只放行本插件自己的行
 //      (本 profile 没有任何 console exporter, 少了它就等于没有日志);
-//   5. settings/describe 被包裹成 hasDocument:false;
+//   4. settings/describe 被包裹成 hasDocument:false;
+//   5. 插件不注册任何 Web 路由(客户端资源由上游自己提供);
 //   6. 客户端 half 真正执行: 注册 dsh.client/plugins.item 卡片并渲染文案。
 // 端到端效果(真实 dsh / 真实浏览器)由 tests/smoke.sh 在镜像里断言。
 // 用法: node tests/plugin-unit.mjs
@@ -14,13 +14,10 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Writable } from 'node:stream'
 import { runInNewContext } from 'node:vm'
 
-const ASSET_DIR = '/opt/dsh-container-plugin/assets'
-
 /** 收集 apply() 注册的 effect / 事件监听 / 路由处理器 / exporter, 并记录日志。 */
-function createStubContext({ launchUrl = true } = {}) {
+function createStubContext() {
   const effects = []
   const registrations = []
   const exporters = []
@@ -28,14 +25,11 @@ function createStubContext({ launchUrl = true } = {}) {
   const listeners = []
   const ctx = {
     webServer: {
-      port: 3080,
       register: (route) => {
         registrations.push(route)
         return () => registrations.splice(registrations.indexOf(route), 1)
       },
     },
-    // 0.2.2 及更早的 Connection 自己发登录 URL; 0.2.3 起该方法消失, 只有事件。
-    connection: launchUrl ? { authenticatedUrl: (url) => `${url}?token=stub` } : {},
     settingsController: { describe: () => ({ hasDocument: true }) },
     on: (event, listener) => {
       const entry = { event, listener }
@@ -72,53 +66,32 @@ async function readTokenFile(file) {
   return ''
 }
 
-/** 真 Writable 形态的假响应(路由用 stream.pipeline 写 body)。 */
-class StubResponse extends Writable {
-  constructor() {
-    super()
-    this.chunks = []
-    this.statusCode = 0
-    this.headers = {}
-  }
-
-  writeHead(status, headers) {
-    this.statusCode = status
-    this.headers = headers ?? {}
-    return this
-  }
-
-  _write(chunk, _encoding, callback) {
-    this.chunks.push(Buffer.from(chunk))
-    callback()
-  }
-}
-
-/** 把 handler 当成 node:http 响应写手来驱动, 返回状态/头/body。 */
-async function callHandler(handler, url) {
-  const res = new StubResponse()
-  // 监听必须在调用 handler 之前挂上: 短响应(404)在 handler 内就 finish 了。
-  const finished = new Promise(resolve => res.once('finish', resolve))
-  await handler({ url }, res)
-  if (!res.writableFinished) await finished
-  return { status: res.statusCode, headers: res.headers, body: Buffer.concat(res.chunks) }
+/**
+ * 触发一次入口 URL 事件: entries 在 emit 返回后才被各提供者填满, 因此监听器
+ * 必须延后读取(这里在调用返回后追加条目, 模拟排在插件之后的提供者)。
+ * @param listener - 插件的 webserver/entry-url 监听器。
+ * @param urls - 追加到 entries 的登录 URL。
+ * @returns 事件协定的 entries 列表。
+ */
+function emitEntryUrl(listener, urls) {
+  const entries = []
+  listener('http://127.0.0.1:3081/', entries)
+  for (const url of urls) entries.push({ label: 'dsh web', url, open: true })
+  return entries
 }
 
 const scratch = await mkdtemp(join(tmpdir(), 'dsh-plugin-unit-'))
 
-const { ctx, registrations, exporters, logs } = createStubContext()
+const { ctx, registrations, exporters, logs, listeners } = createStubContext()
 const plugin = await import('../container/plugin/index.js')
 assert.equal(plugin.name, 'dsh-container-adapt', 'plugin name changed')
-assert.deepEqual(plugin.inject, ['webServer', 'connection', 'settingsController'])
+assert.deepEqual(plugin.inject, ['webServer', 'settingsController'], 'plugin inject list changed')
 
 // 客户端 half: 让插件出现在 Plugins 页的“内置插件配置”, 并保持可发现。
 const packageFile = new URL('../container/plugin/package.json', import.meta.url)
 const pkg = JSON.parse(await readFile(packageFile, 'utf8'))
 assert.equal(pkg.dsh.client.platform, 'web', 'the client half must declare its web platform')
 assert.equal(pkg.exports['./client'], './lib/client.js', 'the ./client export must point at the client bundle')
-assert.ok(
-  pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-plugin-manager'),
-  'the client half must load after the Plugins page',
-)
 const clientSource = await readFile(new URL('../container/plugin/lib/client.js', import.meta.url), 'utf8')
 assert.match(clientSource, /plugins\.item/, 'the client half must register a plugins.item card')
 assert.match(clientSource, /https:\/\/github\.com\/NIyueeE\/dsh-container/, 'the card must link the project')
@@ -189,42 +162,33 @@ assert.deepEqual(plugin.Config['~standard'].validate({ runtimeDir: '/tmp/x' }), 
 assert.ok(plugin.Config['~standard'].validate({ runtimeDir: 'relative/path' }).issues, 'relative runtimeDir must be rejected')
 assert.ok(plugin.Config['~standard'].validate('nope').issues, 'non-object config must be rejected')
 
-plugin.apply(ctx, { runtimeDir: join(scratch, 'caddy') })
+const tokenDir = join(scratch, 'caddy')
+plugin.apply(ctx, { runtimeDir: tokenDir })
 
 // launch token 是异步写出的; 等它落盘并断言内容/权限。
-const tokenFile = join(scratch, 'caddy', 'launch-token')
-assert.equal(await readTokenFile(tokenFile), 'stub', 'plugin must write the launch token from connection.authenticatedUrl()')
-
-// 上游 0.2.3 起 Connection 不再提供 authenticatedUrl: 登录 URL 由
-// host-authentication-token 推进 webserver/entry-url, 而 entries 在 emit 期间
-// 才被各监听器填满 —— 插件必须等 emit 返回(微任务)后再读, 否则拿到空列表。
-const evented = createStubContext({ launchUrl: false })
-const eventDir = join(scratch, 'event')
-plugin.apply(evented.ctx, { runtimeDir: eventDir })
-const entryListeners = evented.listeners.filter(listener => listener.event === 'webserver/entry-url')
-assert.equal(entryListeners.length, 1, 'without connection.authenticatedUrl the plugin must listen for webserver/entry-url')
-const entries = []
-entryListeners[0].listener('http://127.0.0.1:3081/', entries)
-// 模拟排在插件之后的提供者: 在 emit 返回前追加登录 URL(插件只能延后读取)。
-entries.push({ label: 'dsh web', url: 'http://127.0.0.1:3081/?token=event-token', open: true })
+const entryListeners = listeners.filter(listener => listener.event === 'webserver/entry-url')
+assert.equal(entryListeners.length, 1, 'the plugin must listen for webserver/entry-url')
+emitEntryUrl(entryListeners[0].listener, ['http://127.0.0.1:3081/?token=event-token'])
 assert.equal(
-  await readTokenFile(join(eventDir, 'launch-token')),
+  await readTokenFile(join(tokenDir, 'launch-token')),
   'event-token',
   'the plugin must take the launch token from the webserver/entry-url event',
 )
 assert.ok(
-  evented.logs.some(([, message]) => String(message).includes('webserver/entry-url')),
-  'an event-sourced token write must name its source in the log',
+  logs.some(([, message]) => String(message).includes('webserver/entry-url')),
+  'the token write must name its source in the log',
 )
 
 // 并发/重复 apply 时每个写者必须使用自己的临时文件: 固定 `.tmp` 会互相
 // rename 对方的半成品。最终内容必须是某个完整 token, 且不留临时文件。
 const race = createStubContext()
-let issued = 0
-race.ctx.connection.authenticatedUrl = () => `http://127.0.0.1:3080/?token=race-${String(++issued)}`
 const raceDir = join(scratch, 'race')
 plugin.apply(race.ctx, { runtimeDir: raceDir })
 plugin.apply(race.ctx, { runtimeDir: raceDir })
+const raceListeners = race.listeners.filter(listener => listener.event === 'webserver/entry-url')
+assert.equal(raceListeners.length, 2, 'every apply must register its own entry-url listener')
+emitEntryUrl(raceListeners[0].listener, ['http://127.0.0.1:3081/?token=race-1'])
+emitEntryUrl(raceListeners[1].listener, ['http://127.0.0.1:3081/?token=race-2'])
 let raceFiles = []
 for (let attempt = 0; attempt < 100; attempt += 1) {
   await new Promise(resolve => setTimeout(resolve, 10))
@@ -235,16 +199,11 @@ for (let attempt = 0; attempt < 100; attempt += 1) {
   }
   if (raceFiles.includes('launch-token') && !raceFiles.some(name => name.endsWith('.tmp'))) break
 }
-assert.equal(issued, 2, 'both concurrent applies must write a token')
-assert.match(await readFile(join(raceDir, 'launch-token'), 'utf8'), /^race-[12]$/)
+assert.match(await readFile(join(raceDir, 'launch-token'), 'utf8'), /^race-[12]$/, 'both applies must write a complete token')
 assert.deepEqual(raceFiles.filter(name => name.endsWith('.tmp')), [], 'atomic token writes must not leave temporary files')
 
-assert.equal(registrations.length, 1, 'plugin must register exactly one web route')
-assert.deepEqual(
-  { kind: registrations[0].kind, path: registrations[0].path, auth: registrations[0].auth },
-  { kind: 'prefix', path: '/container-assets', auth: 'anonymous' },
-  'asset route must be the anonymous /container-assets prefix (0.2.3 defaults WebRoute.auth to required)',
-)
+// 上游自己提供客户端资源(webServer 的 /plugins/<包名>/assets/...), 插件不再注册路由。
+assert.deepEqual(registrations, [], 'the plugin must not register Web routes')
 
 // settings/describe 包装(遮蔽实例方法)与日志走 ctx.logger。
 assert.equal(ctx.settingsController.describe().hasDocument, false, 'describe must report no local document')
@@ -273,28 +232,5 @@ assert.deepEqual(
   'the exporter must forward this plugin\'s own lines and drop other plugins\' lines',
 )
 
-const handler = registrations[0].handler
-const missing = await callHandler(handler, '/container-assets/../../etc/passwd')
-assert.equal(missing.status, 404, 'path traversal must be rejected')
-const unknown = await callHandler(handler, '/container-assets/deadbeefdeadbeef.png')
-assert.equal(unknown.status, 404, 'unknown asset name must 404')
-
-// 抽图产物只在镜像构建期存在; 本地(容器外)运行单元测试时跳过命中路径的验证。
-const { existsSync, readdirSync } = await import('node:fs')
-if (existsSync(ASSET_DIR)) {
-  const name = readdirSync(ASSET_DIR).find(entry => entry.endsWith('.png'))
-  if (name !== undefined) {
-    const hit = await callHandler(handler, `/container-assets/${name}`)
-    assert.equal(hit.status, 200, `serving ${name} must succeed`)
-    assert.equal(hit.headers['content-type'], 'image/png')
-    assert.equal(hit.headers['cache-control'], 'public, max-age=31536000, immutable')
-    assert.equal(hit.body.length, Number(hit.headers['content-length']))
-    assert.equal(hit.body[0], 0x89, 'served bytes must be the PNG file itself')
-    console.log(`[plugin-unit] asset route served ${name} (${hit.body.length} bytes) with immutable caching`)
-  }
-} else {
-  console.log(`[plugin-unit] ${ASSET_DIR} absent (not running inside the image); skipped the asset-hit assertion`)
-}
-
 await rm(scratch, { recursive: true, force: true })
-console.log('[plugin-unit] OK: launch token + Config + asset route + describe wrapper + client card contract')
+console.log('[plugin-unit] OK: launch token + Config + no Web routes + describe wrapper + client card contract')

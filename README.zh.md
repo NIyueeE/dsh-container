@@ -33,7 +33,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now dsh.service
 ```
 
-两个示例都发布 `127.0.0.1:3081`,并把一个卷挂载到 `/home/dsh`。用户层(`~/.dsh`、缓存、自装工具)在镜像升级后保持不变,系统层随镜像更新。首次访问会重定向到 dsh 的 launch token,浏览器随后持有会话 cookie,没有单独的登录表单。
+两个示例都发布 `127.0.0.1:3081`,并把一个卷挂载到 `/home/dsh`。用户层(`~/.dsh`、缓存、自装工具)在镜像升级后保持不变,系统层随镜像更新。首次访问会重定向到 dsh 的 launch token,浏览器随后持有会话 cookie;启用访问控制时,前面会多一个账号密码页。
 
 ## 镜像内容
 
@@ -44,34 +44,35 @@ sudo systemctl enable --now dsh.service
 | agent 常用工具 | ripgrep、fd、python3、zip/unzip、tmux、sqlite3、ssh、编辑器、`jq`,外加一组诊断工具(dig/nc/socat/strace/nft),全部烘干进系统层,全新容器开箱即用;完整清单与持久化规则见 [docs/tools.md](docs/tools.md) |
 | 嵌套容器 | 容器内(rootless)podman 已预配置 `XDG_RUNTIME_DIR`、subuid/subgid 与网络/sysctl 默认值;宿主运行时需允许非特权用户命名空间 + `/dev/fuse` + `/dev/net/tun`,且不得对容器的 `/proc` 加 masked/只读子挂载(`--security-opt unmask=ALL`、Quadlet `Unmask=ALL`、Docker `systempaths=unconfined`);嵌套容器内的资源限制(`--memory`/`--cpus`)不生效(cgroup v2 约束);见 [docs/in-container-podman.md](docs/in-container-podman.md) |
 | dsh | 从官方源码 tag 构建至 `/opt/deepseek-harness`(`DSH_TAG` 可钉版本;`latest` 构建上游最新 tag,这也是 smoke 门唯一验证的版本);运行期无自动更新 |
-| 暴露方式 | Caddy 反向代理(`0.0.0.0:3081` → dsh 的 `127.0.0.1:3080`);保留浏览器 `Host`/`Origin`,首次访问重定向到 dsh 的登录 token,保留可选 basic auth |
+| 暴露方式 | Caddy 反向代理(`0.0.0.0:3081` → dsh 的 `127.0.0.1:3080`);保留浏览器 `Host`/`Origin`,首次访问重定向到 dsh 的登录 token,并保留可选的账号密码登录页 |
 | 守护 | `dsh web` 退出自动重启;`docker exec dsh dsh-restart` 手动重启 |
-| 远程兼容 | 一个容器适配插件(`container/plugin/`,经 `dsh --patch` 挂载):把 dsh 的 launch token 写给代理登录重定向(浏览器自己持有会话 cookie)、无桌面环境下隐藏"打开配置文件"按钮(`describe` 报告无本地文档)、`/container-assets/*` 提供构建期抽出的图片,并在插件页注册内置卡片 |
+| 远程兼容 | 一个容器适配插件(`container/plugin/`,经 `dsh --patch` 挂载):把 dsh 的 launch token 写给代理登录重定向(浏览器自己持有会话 cookie)、无桌面环境下隐藏"打开配置文件"按钮(`describe` 报告无本地文档),并在插件页注册内置卡片 |
 | 可观测性 | OCI labels、`HEALTHCHECK`(校验 3080 + 3081 的预期未登录状态码) |
 | 运行用户 | uid 1000(`dsh`),免密 sudo;`/home/dsh` 为持久化用户层 |
 
 ## 容器适配插件
 
-对上游 dsh(0.2.1-alpha.3 及更新版本)的容器侧适配集中在一个 Cordis 插件里,随镜像装在 `/opt/dsh-container-plugin`,经 `dsh --patch` 挂载进 web profile:
+对上游 dsh(0.2.3 及更新版本)的容器侧适配集中在一个 Cordis 插件里,随镜像装在 `/opt/dsh-container-plugin`,经 `dsh --patch` 挂载进 web profile:
 
 - launch token 登录重定向:插件把 dsh 的 launch token 写到 `/tmp/dsh-caddy/launch-token`;对没有会话 cookie 的浏览器,Caddy 302 到 `/?token=...`,dsh 随后 Set-Cookie(`HttpOnly; SameSite=Strict`),会话由浏览器自己持有。
 - 隐藏"打开配置文件"按钮:`settings/describe` 报告 `hasDocument: false`,按钮按上游自身 UI 逻辑不再渲染;设置项仍持久化在挂载卷的 `~/.dsh` 下。
 - 插件页内置卡片:一个很小的客户端 half 注册 `plugins.item` 卡片(没有启用/关闭开关),详情页链接项目仓库。
-- 产物后处理:`pnpm run build:official` 之后的三步构建期处理把 ≥ 100 KiB 的内联图片抽成 `/container-assets/<内容哈希>`、用 esbuild 压缩客户端 bundle、刷新 `.dsh-build` 构建记录。
+- 客户端产物:镜像原样使用上游构建产物,上游自己压缩 bundle 并把客户端图片 emit 成文件,因此没有构建期后处理。
 
-上游一旦让某部分冗余,该部分就在上游 tag 之后的那次 commit 里删掉;契约与简化触发器见 [docs/upstream-contract.md](docs/upstream-contract.md),构建步骤见 [docs/development.md](docs/development.md)。
+上游一旦让某部分冗余,该部分就在上游 tag 之后的那次 commit 里删掉;契约与简化触发器见 [docs/upstream-contract.md](docs/upstream-contract.md)。
 
 ## 网络与安全
 
 - 端口模型:`dsh web` 监听 `127.0.0.1:3080`(上游拒绝 `--host 0.0.0.0`);对外端口是 `3081`,两个示例都发布在宿主回环地址。
 - Host/Origin 围栏:Caddy 原样转发浏览器的 `Host`/`Origin`,dsh 的 `/api` 围栏因此真实生效。外部 authority 必须列在
   `DSH_TRUSTED_HOST`(或从 `DSH_PUBLIC_URL` 派生),其余 Host 由 Caddy 直接 403,这正是挡住 DNS rebinding 的一环。
-- basic auth:任何能访问 `3081` 的人都能登录,所以要成对设置 `DSH_PROXY_USER`/`DSH_PROXY_PASSWORD`,并把端口挡在防火墙后面;
-  `/api/remote.mux` 例外,靠 `SameSite=Strict` 会话 cookie 认证。
+- 访问控制:任何能访问 `3081` 的人都能登录,所以要成对设置 `DSH_PROXY_USER`/`DSH_PROXY_PASSWORD`,并把端口挡在防火墙后面。
+  浏览器随后会看到 `/login` 账号密码页并拿到签名会话 cookie(勾选"在本机保持登录"= 30 天,否则是 12 小时的浏览器会话 cookie);脚本仍可发送 `Authorization: Basic`。
+  `/api/remote.mux` 例外,靠 dsh 的 `SameSite=Strict` 会话 cookie 认证。
 - 会话由浏览器持有:首次无 cookie 访问被 302 到 dsh 的 launch token;dsh Set-Cookie 之后由浏览器自己携带,服务端不做注入。
   DeepSeek 账号登录仍要求浏览器 origin 是 loopback(SSH 隧道),见 [docs/remote-access.md](docs/remote-access.md)。
-- 流与体积:SSE/WebSocket 无缓冲直通(已对 Caddy 2.6 验证),dsh 的 2 秒心跳保持完整。冷启动整页 **≈1.6 MiB(线上字节)**,
-  上游未处理产物约 5.8 MiB;合并后的 client-plugin bundle 从 5.06 MiB gzip 降到约 1.0 MiB gzip。索引 `no-store`,`/assets/*` 标 `immutable`。
+- 流与体积:SSE/WebSocket 无缓冲直通(已对 Caddy 2.6 验证),dsh 的 2 秒心跳保持完整。冷启动整页 **≈2 MiB(线上字节)**,
+  其中合并后的 client-plugin bundle 约 1.9 MiB gzip,镜像原样使用上游已压缩的产物。索引 `no-store`,`/assets/*` 标 `immutable`。
 - 遥测:entrypoint 设置 `DSH_TELEMETRY_MODE=DISABLED`,OTel 反馈上报在你显式打开前不发送任何内容;上游的 DeepSeek
   会话日志贡献者默认开启,会把会话日志后缀附加到 DeepSeek API 请求上,见 [docs/security.md](docs/security.md)。
 - 附加参数:通过容器 command 传 `["--port", "8080"]` 只改内部端口;`3081` 仍是对外端口。
@@ -82,7 +83,7 @@ sudo systemctl enable --now dsh.service
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `DSH_PROXY_USER` / `DSH_PROXY_PASSWORD` | *(空)* | 对外代理的 basic auth(任何非回环部署都建议启用);成对设置或都不设;`/api/remote.mux` 例外,由 dsh 会话 cookie 认证 |
+| `DSH_PROXY_USER` / `DSH_PROXY_PASSWORD` | *(空)* | 对外代理的账号密码登录页(任何非回环部署都建议启用);成对设置或都不设;`/api/remote.mux` 例外,由 dsh 会话 cookie 认证 |
 | `DSH_PUBLIC_URL` | `http://127.0.0.1:3081/` | 浏览器实际访问的根 URL,用于 dsh/agent 上下文公告和登录 token URL;LAN/公网应设成真实外部地址。它不授予信任 |
 | `DSH_TRUSTED_HOST` | *(空;从 `DSH_PUBLIC_URL` 派生)* | 逗号分隔的额外 authority(host 或 host:port),同时进入 dsh 围栏与 Caddy Host 允许列表 |
 | `DSH_TELEMETRY_MODE` | `DISABLED` | OTel 反馈上报策略;`FEEDBACK_ONLY` 恢复上游默认(显式反馈时上传),`DISABLED` 让 OTel 路径留在本地。它**不**控制 DeepSeek 会话日志贡献者([security.md](docs/security.md)) |

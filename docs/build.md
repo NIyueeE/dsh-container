@@ -29,14 +29,19 @@ full rationale and the persistence matrix live in
 
 ## Toolchain versions float by design
 
-Exactly four things in the build are pinned, and none of them exist to make rebuilds bit-identical:
+Exactly three things in the image build are pinned, and none of them exist to make rebuilds
+bit-identical:
 
 | Pin | Why it stays |
 |---|---|
 | `DSH_TAG` | release identity: image tag, Release page, and built dsh source always name the same upstream tag; pnpm and the dependency tree follow from it (`packageManager`, `pnpm-lock.yaml`) |
-| `esbuild@0.25.12` | the client bundles are minified in place and their `.dsh-build` record is recomputed, so a minifier bump changes a tested build product |
 | action commit SHAs | supply-chain hardening for the workflows (Dependabot maintains them) |
 | actionlint/zizmor image digests | the same, for the static gates |
+
+Outside the image, the light gate pins its own TypeScript toolchain (`typescript` +
+`@types/node` in `tests/validate-static.sh`): the type-check must not drift with a registry
+release, and that pair never enters the image. It is the fourth deliberate pin, and the only one
+that costs the first `just lint` an npm registry fetch.
 
 Everything else follows whatever upstream ships at build time. This is safe because users consume
 one immutable digest: that digest is built once, smoke-tested by the heavy gate (which runs against
@@ -101,12 +106,11 @@ image-owned binaries and they can never shadow them, but they waste space; remov
 reclaim `~/.rustup`'s ~1GB. The commands live in
 [releasing.md](releasing.md) § Upgrading data volumes to the image-owned toolchain.
 
-The image post-processes the client artifacts after `pnpm run build:official`, inside the build
-layer: they live in the system layer and reset on image upgrades, so they must be regenerated on
-every build. Large inline images are extracted to files served by the container-adapt plugin
-(`/container-assets/*`), the client bundles are minified with a pinned esbuild, and the upstream
-`.dsh-build` client build record is refreshed afterwards so it keeps matching the delivered
-artifacts. All three steps are fail-fast; see `container/plugin/scripts/`.
+The image ships the client artifacts exactly as `pnpm run build:official` writes them. Upstream
+already minifies its client bundles (whitespace and comments, identifiers kept) and emits client
+images as files under `packages/*/*/lib/assets/`, served by its own
+`/plugins/<package>/assets/<file>` route, so the image has no post-processing step and the upstream
+`.dsh-build` client build record matches the delivered artifacts by construction.
 
 The upstream `build:official` native gate compiles only the Node-API addon
 (`build:native-system --host-addon-only`). The image also runs the full `native/system` build with

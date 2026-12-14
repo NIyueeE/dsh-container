@@ -8,12 +8,12 @@ from the host itself and from a host-side reverse proxy, but not from other mach
 serve other devices, treat it like any network service:
 
 - Plain LAN publishing (`"3081:3081"` / `PublishPort=3081:3081`): set
-  `DSH_PUBLIC_URL=http://<host>:3081/`, **enable basic auth** (`DSH_PROXY_USER` /
+  `DSH_PUBLIC_URL=http://<host>:3081/`, **enable access control** (`DSH_PROXY_USER` /
   `DSH_PROXY_PASSWORD`), and keep the port behind the host firewall when unused. Anyone reaching
   `3081` can complete the login and control the agent;
 - Public HTTPS (a host-side nginx in front, TLS at nginx): keep the container port on loopback and
-  see "Public deployment (nginx in front)" below. Basic auth stays mandatory, and nginx adds rate
-  limiting / banning;
+  see "Public deployment (nginx in front)" below. Access control stays mandatory, and nginx adds
+  rate limiting / banning;
 - Anything beyond that: use an SSH tunnel instead (`http://localhost:3081`, not the LAN address or
   the public name; DeepSeek account sign-in only works from a loopback origin, see below):
 
@@ -27,10 +27,12 @@ The proxy preserves the browser authority; there is no Host/Origin rewriting. Se
 set `DSH_TRUSTED_HOST` explicitly when more than one authority is used. Caddy's Host allowlist and
 dsh's fence share that list; any other Host gets `403`. The container-adapt plugin writes dsh's
 launch token, Caddy redirects the first visit to `/?token=...`, and dsh sets the browser-held
-session cookie. There is no server-side cookie injection. **Basic auth
+session cookie. There is no server-side cookie injection. **Access control
 (`DSH_PROXY_USER` / `DSH_PROXY_PASSWORD`) is still the network access control** for any
-non-loopback deployment (see [security.md](security.md)); `/api/remote.mux` is exempt and uses the
-session cookie because browsers do not reliably attach `Authorization` to WebSocket upgrades.
+non-loopback deployment (see [security.md](security.md)): browsers get an account/password page at
+`/login` and a signed `dsh-proxy-session` cookie, while scripts can keep sending
+`Authorization: Basic`. `/api/remote.mux` is exempt and uses dsh's session cookie because browsers
+do not reliably attach credentials to WebSocket upgrades.
 
 The settings-document affordance is gated on the page authority: a loopback page (an SSH tunnel)
 creates its controller, and the plugin reports `hasDocument: false` so the button never renders;
@@ -93,7 +95,7 @@ ssh -L 3081:127.0.0.1:3081 user@your-host
 Use `127.0.0.1` as the forward's *destination*, not `localhost`: the proxy listens on IPv4
 (`0.0.0.0:3081`), and an SSH client that resolves the destination to `::1` forwards into a port
 nothing is listening on. Do not add `-g`; that would expose the authenticated proxy to the
-browser's whole network. Basic auth applies inside the tunnel too when
+browser's whole network. Access control applies inside the tunnel too when
 `DSH_PROXY_USER`/`DSH_PROXY_PASSWORD` are set.
 
 `http://localhost:3081` and `http://<host>:3081` are different origins, so the session cookie is
@@ -165,8 +167,9 @@ On the container side, set `DSH_PUBLIC_URL` to the browser-facing URL (for examp
 authority; the image derives the trusted authority from `DSH_PUBLIC_URL` when the variable is
 unset. nginx must preserve the browser `Host` (`proxy_set_header Host $host`, already in the block)
 so dsh's fence sees the trusted authority, and it must add `Secure` to the dsh cookie on the TLS
-leg because dsh itself sees HTTP; `proxy_cookie_flags ~ secure` above does that. If you prefer
-nginx to own authentication, configure it there and leave
+leg because dsh itself sees HTTP; `proxy_cookie_flags ~ secure` above does that. The
+`X-Forwarded-Proto $scheme` line also tells the container's login page to mark its own session
+cookie `Secure`. If you prefer nginx to own authentication, configure it there and leave
 `DSH_PROXY_USER`/`DSH_PROXY_PASSWORD` unset.
 
 Verify the whole path (outer proxy → container) in ten seconds. The handshake must come back
@@ -194,11 +197,14 @@ behind one authentication factor:
 - Keep the container port on loopback. With `127.0.0.1:3081:3081` (the examples' default) the only
   path in is nginx; with `3081:3081` scanners can hit the plain-HTTP Caddy directly and skip your
   TLS layer entirely.
-- Basic auth stays on (`DSH_PROXY_USER`/`DSH_PROXY_PASSWORD`). nginx has no auth in this topology,
-  so Caddy's prompt is the single authentication factor. Use a long random password (20+ chars):
-  Caddy has no rate limiting, so password entropy is what stops online brute force.
-- Rate-limit and ban at nginx. Brute force shows up as 401s in the nginx access log. A fail2ban
-  jail matching those (`maxretry=5`, `findtime=10m`) or a `limit_req` zone shuts it down.
+- Access control stays on (`DSH_PROXY_USER`/`DSH_PROXY_PASSWORD`). nginx has no auth in this
+  topology, so the container's login page is the single authentication factor. Use a long random
+  password (20+ chars): the image slows and budgets failed logins, but password entropy is what
+  actually stops online brute force.
+- Rate-limit and ban at nginx. A wrong password on the login form is answered `200` (the form is
+  re-rendered with an error) and an exhausted failure budget is `429`, so a fail2ban jail has to
+  match repeated `POST /login`, not 401s (401 only comes from `Authorization: Basic` and from
+  API calls without a session). A `limit_req` zone on `/login` is the simpler first step.
 - The nginx → container hop is plain HTTP on host loopback. That is fine when nginx runs on the
   same host; across machines it must be encrypted or on a private network.
 - Consider mTLS (`ssl_verify_client on` + client certs on your devices) or a VPN

@@ -67,7 +67,7 @@ existing Release. It refuses tags older than the newest `dsh-v*` tag, leaving th
 | Gate | Defined in | What it proves | Cost |
 |---|---|---|---|
 | light | `ci.yml` / `light` | shellcheck, plugin contract, docs links/parity, actionlint + zizmor, compose/quadlet, and no image is built | ~1.5 min |
-| heavy | `smoke.yml` | the image actually runs: login redirect, session cookie, `/api` fence, plugin assets and build record, telemetry default, provenance/OCI labels/platform, both architectures | ~20 min, 2 builds |
+| heavy | `smoke.yml` | the image actually runs: login redirect, session cookie, `/api` fence, plugin boot row and client payload, telemetry default, provenance/OCI labels/platform, both architectures | ~20 min, 2 builds |
 
 `main` pushes always run the light gate and run the heavy gate only when the diff touches the
 runtime surface: `Containerfile`, `container/**`, `tests/smoke.sh`,

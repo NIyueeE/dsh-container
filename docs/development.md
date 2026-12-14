@@ -5,19 +5,23 @@
 ```
 AGENTS.md                # guidelines for agents working on this repo
 Containerfile            # image build (Debian slim + node/pnpm + rust/uv + podman/crun/caddy/gh + baked agent CLI tools + source-built dsh + entrypoint)
+tsconfig.json            # strict TypeScript config for container/proxy-auth*.mts + tests/proxy-auth-unit.mts
 container/
   entrypoint.sh          # entrypoint: HOME restoration, rustup-home ownership self-heal, XDG_RUNTIME_DIR provisioning, --port parsing, then exec dsh-web
   dsh-web.sh             # stack supervisor: starts dsh web with the container-adapt plugin overlay, waits for/reconciles the launch token, runs the Caddy proxy with login redirect, auto-restarts both
   dsh-restart.sh         # restart dsh web inside the container, installed as /usr/local/bin/dsh-restart
   healthcheck.sh         # container HEALTHCHECK: dsh web + Caddy expected unauthenticated statuses, installed as /usr/local/bin/healthcheck
-  plugin/                # container-adapt plugin at /opt/dsh-container-plugin: host half (launch-token writer, settings-document button hide, /container-assets route), client half (built-in Plugins page card), and scripts/ (three build-time post-processing steps)
+  proxy-auth.mts         # proxy login page and session check (TypeScript, run by node), installed as /opt/dsh-container-proxy-auth/proxy-auth.mts: a separate process on a unix socket, asked by Caddy's forward_auth when DSH_PROXY_USER + DSH_PROXY_PASSWORD are set
+  proxy-auth-brand.mts   # the upstream wordmark and check icon, copied verbatim from ui-primitives (path data unchanged); imported by proxy-auth.mts
+  plugin/                # container-adapt plugin at /opt/dsh-container-plugin: host half (launch-token writer, settings-document button hide) and client half (built-in Plugins page card)
 examples/
   compose.yaml           # Docker Compose example (pulls the image)
   dsh.container          # systemd Quadlet example (pulls the image)
 tests/
   smoke.sh               # the heavy gate: end-to-end image test, writes smoke-diagnostic.{json,md} (also `just test`)
-  plugin-unit.mjs        # container-adapt plugin contract (launch token, Config, route, logger, client card execution)
-  validate-static.sh     # single-source light gate (shellcheck, plugin, docs, compose/quadlet) used by CI + publish + just lint
+  plugin-unit.mjs        # container-adapt plugin contract (launch token, Config, logger, client card execution)
+  proxy-auth-unit.mts    # proxy auth contract on a temporary unix socket (login page, sessions, Basic, next validation, throttling)
+  validate-static.sh     # single-source light gate (shellcheck, plugin, proxy-auth type-check + unit test, docs, compose/quadlet) used by CI + publish + just lint; provisions typescript/@types/node on first run
   validate-workflows.sh  # actionlint + zizmor in digest-pinned containers
   validate-docs.py       # doc link resolution + README/README.zh parity
   semver.mjs             # shared semver key for dsh-v* tags
@@ -52,33 +56,34 @@ justfile                 # build / debug / restart / test / lint recipes
 Run before committing (the CI runs the same checks):
 
 ```sh
-just lint                     # tests/validate-static.sh --no-runtime (shellcheck, plugin, docs)
+just lint                     # tests/validate-static.sh --no-runtime (shellcheck, plugin, proxy-auth tsc + unit test, docs; first run needs npm)
 tests/validate-static.sh      # full CI static gate (adds compose/quadlet; needs docker + sudo/systemd)
 just --list                    # justfile parses
 ```
 
-## Verifying a processed payload in a headless browser
+## Verifying a plugin change in a headless browser
 
-The three post-processing steps rewrite upstream client artifacts, and dsh serves several of them
-concatenated into one response, so static checks are not enough. The payload has to boot in a real
-browser. Upstream carries Playwright as a devDependency of `packages/experimental/inspector`, so the
-browser engine comes from the install itself, while Chromium's system libraries do not, and
-`--with-deps` can only add them with root. Run the processed tree as an isolated second instance so
-the live one keeps serving the image's artifacts:
+The container-adapt plugin has a host half (launch token, `settings/describe` wrap) and a client
+half (the Plugins page card). `tests/plugin-unit.mjs` executes the client bundle against stubs, but
+the card only proves itself once the real page boots, and dsh serves the client artifacts
+concatenated into a single response, so a static check cannot replace a browser. Upstream carries
+Playwright as a devDependency of `packages/experimental/inspector`, so the browser engine comes from
+the install itself, while Chromium's system libraries do not, and `--with-deps` can only add them
+with root. Run an isolated second instance so the live one keeps serving:
 
 ```sh
-cp -a /opt/deepseek-harness /tmp/dsh-min                       # private copy of the install
-npm install --global --prefix /tmp/dsh-build-tools esbuild@0.25.12
-node /opt/dsh-container-plugin/scripts/extract-inline-assets.js --root /tmp/dsh-min
-node /opt/dsh-container-plugin/scripts/minify-client.mjs --root /tmp/dsh-min \
-  --esbuild /tmp/dsh-build-tools/bin/esbuild
-node --disable-warning=ExperimentalWarning --experimental-strip-types \
-  /opt/dsh-container-plugin/scripts/refresh-build-record.mjs /tmp/dsh-min
-
-# isolated instance from the copy: own HOME/DSH_HOME, own launch-token dir via the overlay's
-# `config.runtimeDir` (see container/plugin/overlay.yml), never the live /tmp/dsh-caddy
-node /tmp/dsh-min/apps/cli/lib/bin.js --patch /tmp/min-overlay.yml --profile web \
-  --port 3092 --no-open
+# isolated instance: own HOME/DSH_HOME, own launch-token directory via the overlay's
+# `config.runtimeDir`, never the live /tmp/dsh-caddy
+cat > /tmp/plugin-test-overlay.yml <<'YAML'
+- insert:
+    - id: dsh-container-adapt
+      name: /opt/dsh-container-plugin/index.js
+      config:
+        runtimeDir: /tmp/dsh-plugin-test
+YAML
+HOME=/tmp/dsh-plugin-home DSH_HOME=/tmp/dsh-plugin-home/.dsh \
+  node /opt/deepseek-harness/apps/cli/lib/bin.js --patch /tmp/plugin-test-overlay.yml \
+  --profile web --port 3092 --no-open
 
 # browser: the Playwright already vendored in the install. Resolve the version instead of pinning
 # it, because the store directory changes whenever upstream bumps the devDependency. Two constraints
@@ -95,13 +100,13 @@ browsers land in `/tmp`, so a recreated container has neither (re-run the comman
 `libatk-1.0.so.0`, the failure mode that leaves hundreds of megabytes of unusable browser cache
 behind.
 
-What must hold on the processed tree: zero console/page errors, every `__DSH_BOOT__.entries`
-entry activated (a partial boot logs `web boot: N entries did not activate`), the settings panel
-opening (the plugin hides the document button; no `__DSH_TRANSPORT__` row is injected), and the
-extracted `/container-assets/*.png` files fetching and decoding. A payload can pass `node --check`
-and the loader-registration self-check and still fail here: identifier-renaming minification did
-exactly that (58 of 65 entries failed, because concatenated artifacts share one script scope and
-renamed helpers collide across files; see `container/plugin/scripts/minify-client.mjs`).
+What must hold: zero console/page errors, every `__DSH_BOOT__.entries` entry activated (a partial
+boot logs `web boot: N entries did not activate`), the Plugins page showing the "Container
+adaptation" card and its detail page with the project link, and the settings panel opening without
+the "Open config file" action (the plugin reports `hasDocument:false`; no `__DSH_TRANSPORT__` row is
+injected). With `DSH_PROXY_USER`/`DSH_PROXY_PASSWORD` set on that instance, also open `/login`: the
+page renders in the browser's light or dark scheme, a wrong password shows the error line, and a
+correct one lands back on the address that was requested.
 
 ## CI lanes
 

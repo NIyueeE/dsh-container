@@ -12,7 +12,6 @@ window.__ModuleLoader__.load({
       summary: "Runtime adaptations for this container image.",
       login: "Login: hands the launch token to Caddy for the first browser sign-in redirect.",
       ui: "UI: hides the unusable “Open config file” action in headless environments.",
-      assets: "Assets: serves client images extracted at build time, reducing the initial payload.",
       source: "Built into the dsh-container image",
       project: "Project address"
     };
@@ -21,7 +20,6 @@ window.__ModuleLoader__.load({
       summary: "镜像运行所需的运行期适配。",
       login: "登录链路：把 launch token 交给 Caddy，完成首次浏览器登录重定向。",
       ui: "界面适配：在无桌面环境中隐藏不可用的“打开配置文件”按钮。",
-      assets: "资源加载：提供构建期抽出的客户端图片，减少首屏下载体积。",
       source: "随 dsh-container 镜像内置",
       project: "项目地址"
     };
@@ -35,8 +33,7 @@ window.__ModuleLoader__.load({
             "ul",
             null,
             React.createElement("li", null, t("login")),
-            React.createElement("li", null, t("ui")),
-            React.createElement("li", null, t("assets"))
+            React.createElement("li", null, t("ui"))
           ),
           React.createElement("p", null, t("source")),
           React.createElement(

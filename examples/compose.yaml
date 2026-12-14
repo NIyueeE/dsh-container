@@ -11,7 +11,7 @@
 # listens on 0.0.0.0:3081, preserves the browser Host/Origin, and forwards to
 # dsh on 127.0.0.1:3080. The first visit is redirected to dsh's launch token and
 # the browser holds the session cookie. For LAN/public set DSH_PUBLIC_URL (and
-# DSH_TRUSTED_HOST if you use more than one authority) and enable basic auth.
+# DSH_TRUSTED_HOST if you use more than one authority) and enable access control.
 #
 # Persistence: the whole /home/dsh directory is one named volume (the user
 # layer). System packages and /usr/local are replaced on image upgrades while
@@ -25,13 +25,13 @@ services:
     ports:
       # Host loopback only: reachable from the host itself (and from a host-side
       # reverse proxy such as nginx). For plain LAN access use "3081:3081" —
-      # basic auth below then becomes mandatory, not optional.
+      # access control below then becomes mandatory, not optional.
       - "127.0.0.1:3081:3081"
     # Runtime configuration surface. DSH_PUBLIC_URL is the browser-facing root
     # (advertisement only; it also supplies the trusted authority).
-    # DSH_TRUSTED_HOST adds authorities when you use more than one. Basic auth
-    # is still the network access control; set both variables or neither
-    # (setting only one fails startup).
+    # DSH_TRUSTED_HOST adds authorities when you use more than one. The proxy
+    # login page (DSH_PROXY_USER/DSH_PROXY_PASSWORD) is still the network access
+    # control; set both variables or neither (setting only one fails startup).
     # environment:
     #   DSH_PUBLIC_URL: "http://192.168.1.5:3081/"
     #   DSH_TRUSTED_HOST: "192.168.1.5"
