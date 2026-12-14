@@ -290,15 +290,20 @@ RUN set -eux; \
     rustup --version
 
 # ---------------------------------------------------------------------------
-# 7. 入口、dsh web 守护/重启与容器适配插件
-#    (插件 = 全部进程内适配逻辑的唯一维护点, 见 container/plugin/)
+# 7. 入口、dsh web 守护/重启、代理鉴权服务与容器适配插件
+#    (插件 = 全部进程内适配逻辑的唯一维护点, 见 container/plugin/;
+#     proxy-auth 是代理层的独立进程(TypeScript, 由 node 直接跑), 提供登录页与
+#     会话校验, 不进 dsh; proxy-auth-brand.mts 是它 import 的上游字标素材。
+#     两者都是被 node 加载的源码而不是可执行命令, 所以放 /opt 而不是 /usr/local/bin)
 # ---------------------------------------------------------------------------
 COPY container/entrypoint.sh /usr/local/bin/entrypoint
 COPY container/dsh-web.sh /usr/local/bin/dsh-web
 COPY container/dsh-restart.sh /usr/local/bin/dsh-restart
 COPY container/healthcheck.sh /usr/local/bin/healthcheck
+COPY container/proxy-auth.mts container/proxy-auth-brand.mts /opt/dsh-container-proxy-auth/
 COPY container/plugin /opt/dsh-container-plugin
-RUN chmod 755 /usr/local/bin/entrypoint /usr/local/bin/dsh-web /usr/local/bin/dsh-restart /usr/local/bin/healthcheck
+RUN chmod 755 /usr/local/bin/entrypoint /usr/local/bin/dsh-web /usr/local/bin/dsh-restart /usr/local/bin/healthcheck \
+    && chmod 644 /opt/dsh-container-proxy-auth/proxy-auth.mts /opt/dsh-container-proxy-auth/proxy-auth-brand.mts
 
 # ---------------------------------------------------------------------------
 # 8. 拉取 dsh 官方源码并切换到指定 tag(默认 latest = 官方最新 tag)
@@ -387,14 +392,17 @@ RUN --mount=type=cache,target=/root/.pnpm-store,id=pnpm-store \
     pnpm exec tsx native/system/scripts/build.ts; \
     ls native/system/packages/linux-*/bin/landlock-run >/dev/null; \
     ln -sfn /opt/deepseek-harness/apps/cli/lib/bin.js /usr/local/bin/dsh; \
-    chown -R dsh:dsh /opt/deepseek-harness; \
     mkdir -p /etc/dsh-container; \
     # latest 构建时 provenance 记真正 checkout 的 tag, 而不是字面量 "latest" ——
     # provenance 是镜像身份的记录(smoke 按 --expect-dsh-tag 校验), 不能写解析前的值。
+    # 必须在下面的 chown 之前解析: git 拒绝读"属主不是当前用户"的仓库
+    # (dubious ownership), 而构建以 root 运行、仓库要交给 dsh。CI 总是显式传
+    # DSH_TAG, 只有本地 `just build`(默认 latest)会走到这条分支。
     dsh_tag="${DSH_TAG}"; \
     if [ "$dsh_tag" = "latest" ]; then \
       dsh_tag="$(git -C /opt/deepseek-harness describe --exact-match --tags)"; \
     fi; \
+    chown -R dsh:dsh /opt/deepseek-harness; \
     # -c 紧凑输出: 冒烟测试按 '"image":"ghcr.io/niyueee/dsh-container"' 精确 grep
     jq -cn --arg version "${BUILD_VERSION}" --arg dsh_tag "$dsh_tag" \
           --arg revision "${BUILD_GIT_SHA}" \
@@ -434,8 +442,9 @@ EXPOSE 3081
 
 # Caddy 在 0.0.0.0:3081 保留 Host/Origin 原样转发到 dsh 的 127.0.0.1:$DSH_WEB_PORT;
 # healthcheck 同时要求 dsh 和代理返回预期的未登录状态(dsh 401; Caddy 302,
-# 配置 basic auth 时 401), 而不是只看 TCP 可连接。内部端口由脚本从 pid1
-# 环境的 DSH_WEB_PORT 读取(entrypoint 解析 --port 后写入), 兜底 3080。
+# 配置访问控制时 401), 而不是只看 TCP 可连接; 启用访问控制时还要求代理鉴权
+# 服务的 unix socket 活着。内部端口由脚本从 pid1 环境的 DSH_WEB_PORT 读取
+# (entrypoint 解析 --port 后写入), 兜底 3080。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD /usr/local/bin/healthcheck
 

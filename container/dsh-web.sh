@@ -16,14 +16,18 @@
 #   3. 启动 Caddy 反代监听 0.0.0.0:3081: 保留浏览器 Host/Origin 原样转发到
 #      127.0.0.1:$DSH_WEB_PORT; 只接受 loopback 和 --trusted-host 授权的外部
 #      authority(Host 允许列表, 防 DNS rebinding); 浏览器没有 dsh 会话 cookie 时
-#      302 到 /?token=... 完成登录; basic auth 仍然可选(DSH_PROXY_USER +
-#      DSH_PROXY_PASSWORD 必须成对设置), 但 /api/remote.mux 的 WebSocket 升级
-#      由 dsh 的 SameSite=Strict cookie 认证, 不要求 basic auth(浏览器不保证给
-#      WS 带 Authorization)。另外补两条缓存策略: 两个索引入口(/ 与
+#      302 到 /?token=... 完成登录。另外补两条缓存策略: 两个索引入口(/ 与
 #      /index.html)no-store(动态启动清单), 内容哈希的 /assets/* immutable
 #      (dsh 自己不发缓存头, 否则每次导航重下约 475 KiB); 运行期崩溃自动重启
 #      (配置错误 fail-fast)。
-#   4. 外部 authority/公告地址通过环境变量配置:
+#   4. 访问控制(可选, DSH_PROXY_USER + DSH_PROXY_PASSWORD 必须成对设置): 启动
+#      独立的代理鉴权服务(container/proxy-auth.mts, unix socket, 不占端口),
+#      Caddy 用 forward_auth 逐请求问它"这个请求有会话吗"。未登录的浏览器被
+#      302 到 /login 账号密码页(登录后签发 HMAC 会话 cookie), curl 与脚本仍可
+#      用 Authorization: Basic; /api/remote.mux 的 WebSocket 升级不做代理鉴权,
+#      由 dsh 的 SameSite=Strict cookie 认证(浏览器不保证给 WS 带凭据)。鉴权
+#      服务挂掉时 Caddy 对所有请求返回 502(fail-closed), 不会回退成无鉴权。
+#   5. 外部 authority/公告地址通过环境变量配置:
 #      DSH_PUBLIC_URL  浏览器实际访问的根 URL(默认 http://127.0.0.1:3081/),
 #                      传给 dsh --public-url, 只用于公告/agent 上下文, 不授予信任;
 #      DSH_TRUSTED_HOST 逗号分隔的额外 authority(host 或 host:port), 传给
@@ -191,16 +195,19 @@ cd "$HOME"
 RUNTIME_DIR=/tmp/dsh-caddy
 CADDYFILE="$RUNTIME_DIR/Caddyfile"
 TOKEN_FILE="$RUNTIME_DIR/launch-token"
+AUTH_SOCK="$RUNTIME_DIR/proxy-auth.sock"
+AUTH_MAIN=/opt/dsh-container-proxy-auth/proxy-auth.mts
 LOG=/tmp/dsh-web.log
 
 PIDFILE=/tmp/dsh-web.pid
 CHILD_PID=""
 CADDY_PID=""
+AUTH_PID=""
 STOPPING=0
 
-# caddy 存活检查: kill -0 对僵尸进程也返回成功(caddy 的父进程是本脚本,
+# 子进程存活检查: kill -0 对僵尸进程也返回成功(子进程的父进程是本脚本,
 # 会回收子进程), 必须通过 /proc 状态排除 Z。
-caddy_alive() {
+pid_alive() {
   local st
   st="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
   st="${st#*) }"
@@ -216,6 +223,9 @@ cleanup() {
   STOPPING=1
   if [ -n "$CADDY_PID" ]; then
     kill "$CADDY_PID" 2>/dev/null || true
+  fi
+  if [ -n "$AUTH_PID" ]; then
+    kill "$AUTH_PID" 2>/dev/null || true
   fi
   if [ -n "$CHILD_PID" ] && kill -0 "$CHILD_PID" 2>/dev/null; then
     kill "$CHILD_PID" 2>/dev/null || true
@@ -291,17 +301,82 @@ wait_for_dsh_port() {
   return 1
 }
 
+# --- 访问控制凭据 -------------------------------------------------------------
+# DSH_PROXY_USER + DSH_PROXY_PASSWORD 必须成对: 只设置一个时 fail closed
+# (静默跳过认证会让人以为已经启用)。设置 auth_enabled=1 供 Caddyfile 生成与
+# 启动流程使用; 口令只经环境变量传给鉴权服务, 不进 Caddyfile、不进 argv。
+auth_enabled=0
+validate_proxy_credentials() {
+  if [ -z "${DSH_PROXY_USER:-}" ] && [ -z "${DSH_PROXY_PASSWORD:-}" ]; then
+    return 0
+  fi
+  if [ -z "${DSH_PROXY_USER:-}" ] || [ -z "${DSH_PROXY_PASSWORD:-}" ]; then
+    echo "[dsh-web] DSH_PROXY_USER and DSH_PROXY_PASSWORD must be set together (refusing to start without auth)" >&2
+    return 1
+  fi
+  case "$DSH_PROXY_USER" in
+    *[!A-Za-z0-9_.@-]*) echo "[dsh-web] invalid DSH_PROXY_USER: '$DSH_PROXY_USER'" >&2; return 1 ;;
+  esac
+  auth_enabled=1
+}
+
+# --- 代理鉴权服务(登录页 + 会话校验) ------------------------------------------
+# 独立进程, unix socket(不占端口, 仅 Caddy 可达)。Caddy 用 forward_auth 逐请求
+# 问它 /verify; 登录页与登出(/login, /logout)直接反代给它。进程挂掉时 Caddy 对
+# 所有请求返回 502(fail-closed), 不会回退成无鉴权。
+start_proxy_auth() {
+  rm -f "$AUTH_SOCK"
+  node "$AUTH_MAIN" "$AUTH_SOCK" &
+  AUTH_PID=$!
+  echo "[dsh-web] proxy auth started (pid $AUTH_PID)" >&2
+}
+
+# --unix-socket 直连, --noproxy 保证容器里配置了 HTTP(S)_PROXY 时仍走本地。
+# 只看状态码: 连接成功却回 404/500 时服务并没有就绪。
+wait_for_proxy_auth() {
+  for _ in $(seq 1 40); do
+    if [ "$(curl -s --noproxy '*' --unix-socket "$AUTH_SOCK" --max-time 2 -o /dev/null -w '%{http_code}' http://localhost/health 2>/dev/null)" = "200" ]; then
+      return 0
+    fi
+    if ! pid_alive "$AUTH_PID"; then
+      echo "[dsh-web] proxy auth exited before becoming ready" >&2
+      return 1
+    fi
+    sleep 0.25
+  done
+  echo "[dsh-web] proxy auth did not become ready on $AUTH_SOCK" >&2
+  return 1
+}
+
 # --- Caddyfile 生成 -----------------------------------------------------------
 # 关键顺序(route 内按书写顺序执行):
-#   1. Host 允许列表 403 —— 必须早于 token 重定向, 否则任意 Host 都能拿到
-#      Location 里的 token; dsh 的 index token 交换本身不做 Host 围栏, 所以
+#   1. Host 允许列表 403 —— 必须早于 token 重定向与登录页, 否则任意 Host 都能
+#      拿到 Location 里的 token; dsh 的 index token 交换本身不做 Host 围栏, 所以
 #      这一步是代理的职责。
-#   2. basic auth(若配置), 但排除 WebSocket 路径: 浏览器不保证给 WS 升级带
-#      Authorization, 而 WS 已经被 dsh 的 SameSite=Strict cookie 认证。
+#   2. 启用访问控制时: /login 与 /logout 交给鉴权服务; /api/remote.mux 不做代理
+#      鉴权(WS 升级由 dsh 的 SameSite=Strict cookie 认证); 其余请求先过
+#      forward_auth —— 未登录的浏览器 302 到 /login, 其余 401。
 #   3. 索引 no-store / assets immutable。
 #   4. 无 dsh 会话 cookie 的 GET / 或 /index.html → 302 到 /?token=...; token
 #      来自插件的状态文件, 只存在于 0600 Caddyfile 与浏览器地址栏。
 #   5. reverse_proxy 原样转发 Host/Origin; dsh 的围栏用 --trusted-host 授权。
+# 启用访问控制时用 handle 分块 + 内层 route: handle 块之间按顺序匹配第一个,
+# 块内 route 保住上面 3-5 的指令顺序。
+
+# dsh 直通段(index/assets 缓存头、登录 token 重定向、reverse_proxy)两个分支共用:
+# 启用访问控制时它在 handle → route 里, 整段多缩进两层。stdin 是 Caddyfile 原文,
+# 变量由调用方的 heredoc 展开。
+write_dsh_route() {
+  local indent="$1" line
+  while IFS= read -r line; do
+    if [ -n "$line" ]; then
+      printf '%s%s\n' "$indent" "$line"
+    else
+      printf '\n'
+    fi
+  done
+}
+
 generate_caddyfile() {
   local token token_ok=0
   token="$(cat "$TOKEN_FILE" 2>/dev/null || true)"
@@ -314,7 +389,7 @@ generate_caddyfile() {
   fi
   mkdir -p "$RUNTIME_DIR"
   chmod 700 "$RUNTIME_DIR" 2>/dev/null || true
-  # Caddyfile 含 token 与 bcrypt 哈希; 先收紧 umask, 避免 cat 创建时出现 0644 窗口。
+  # Caddyfile 含 launch token; 先收紧 umask, 避免 cat 创建时出现 0644 窗口。
   umask 077
   local caddy_hosts="${CADDY_HOSTS[*]}"
   # 缩进用 tab(caddy fmt 规范), 避免启动时 "Caddyfile input is not formatted" 警告。
@@ -328,35 +403,34 @@ generate_caddyfile() {
 		# 只接受 loopback + 显式授权的 authority; 其余 Host 直接 403。
 		@badHost not host ${caddy_hosts}
 		respond @badHost 403
-
-		# basic auth 可选; WebSocket 由 dsh 的 SameSite=Strict cookie 认证。
-		@needsAuth not path /api/remote.mux
 EOF
-  if [ -n "${DSH_PROXY_USER:-}" ] || [ -n "${DSH_PROXY_PASSWORD:-}" ]; then
-    # 只设置一个变量时 fail closed: 静默跳过 basic auth 会让用户以为已启用认证。
-    if [ -z "${DSH_PROXY_USER:-}" ] || [ -z "${DSH_PROXY_PASSWORD:-}" ]; then
-      echo "[dsh-web] DSH_PROXY_USER and DSH_PROXY_PASSWORD must be set together (refusing to start without auth)" >&2
-      return 1
-    fi
-    case "$DSH_PROXY_USER" in
-      *[!A-Za-z0-9_.@-]*) echo "[dsh-web] invalid DSH_PROXY_USER: '$DSH_PROXY_USER'" >&2; return 1 ;;
-    esac
-    # 通过 stdin 哈希, 避免密码出现在 caddy hash-password 的进程 argv 里。
-    # caddy 从 stdin 逐行读取并去除末尾换行, 因此 printf 需要补一个 \n。
-    # 发行版 caddy 2.6 的 Caddyfile 指令是 basicauth(2.7 起才叫 basic_auth);
-    # bcrypt 哈希以 $ 开头即 Modular Crypt Format, 直接写原样, 无需 base64/转义。
-    local hash
-    if ! hash="$(printf '%s\n' "$DSH_PROXY_PASSWORD" | caddy hash-password 2>/dev/null)"; then
-      echo "[dsh-web] failed to hash DSH_PROXY_PASSWORD" >&2
-      return 1
-    fi
+  if [ "$auth_enabled" = 1 ]; then
     cat >> "$CADDYFILE" <<EOF
-		basicauth @needsAuth {
-			$DSH_PROXY_USER $hash
+
+		# 登录页与登出由鉴权服务自己处理(不进 dsh, 也不走 forward_auth)。
+		@authPages path /login /logout
+		handle @authPages {
+			reverse_proxy unix/${AUTH_SOCK} {
+				# 保留前端代理声明的 proto(外层 TLS 终结时据此给 cookie 加 Secure);
+				# 不写时 Caddy 会按它看到的 http 覆盖掉。
+				header_up X-Forwarded-Proto {http.request.header.X-Forwarded-Proto}
+			}
 		}
+
+		# WebSocket 升级不做代理鉴权: 它由 dsh 自己的 SameSite=Strict cookie 认证。
+		@ws path /api/remote.mux
+		handle @ws {
+			reverse_proxy 127.0.0.1:${WEB_PORT}
+		}
+
+		handle {
+			route {
+				forward_auth unix/${AUTH_SOCK} {
+					uri /verify
+					header_up X-Forwarded-Proto {http.request.header.X-Forwarded-Proto}
+				}
 EOF
-  fi
-  cat >> "$CADDYFILE" <<EOF
+    write_dsh_route $'\t\t' >> "$CADDYFILE" <<EOF
 
 		# index.html 是动态启动清单(内联 bundle URL 与 rev): 必须禁缓存。
 		@index path / /index.html
@@ -378,10 +452,43 @@ EOF
 		redir @needsLogin "/?token=${token}" 302
 
 		reverse_proxy 127.0.0.1:${WEB_PORT}
+EOF
+    cat >> "$CADDYFILE" <<EOF
+			}
+		}
 	}
 }
 EOF
-  # 文件含 launch token 与 bcrypt 哈希; 仅运行时用户可读。
+  else
+    write_dsh_route '' >> "$CADDYFILE" <<EOF
+
+		# index.html 是动态启动清单(内联 bundle URL 与 rev): 必须禁缓存。
+		@index path / /index.html
+		header @index Cache-Control "no-store"
+		# /assets/* 是 Vite 构建的内容哈希产物; dsh 自己不发缓存头。
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+
+		# 浏览器还没有 dsh 会话 cookie 时, 用插件写出的 launch token 完成
+		# 首次登录; dsh 在 303 里 Set-Cookie, 之后浏览器自己携带。
+		@needsLogin {
+			method GET
+			path / /index.html
+			not query token=*
+			not header_regexp Cookie "(^|;[[:space:]]*)dsh-auth-[A-Za-z0-9_-]+="
+		}
+		header @needsLogin Cache-Control "no-store"
+		header @needsLogin Referrer-Policy "no-referrer"
+		redir @needsLogin "/?token=${token}" 302
+
+		reverse_proxy 127.0.0.1:${WEB_PORT}
+EOF
+    cat >> "$CADDYFILE" <<EOF
+	}
+}
+EOF
+  fi
+  # 文件含 launch token; 仅运行时用户可读。
   chmod 600 "$CADDYFILE"
 }
 
@@ -389,14 +496,14 @@ EOF
 # 在最多约 5s 内等待代理端口可响应, 进程中途退出或始终无响应均 fail-fast
 # (配置/端口错误不静默降级)。失败时不要把 Caddyfile 打到日志: 里面有 token。
 start_caddy() {
-  if [ -z "${DSH_PROXY_USER:-}" ] && [ -z "${DSH_PROXY_PASSWORD:-}" ]; then
+  if [ "$auth_enabled" != 1 ]; then
     echo "[dsh-web] WARNING: the proxy listens on 0.0.0.0:3081 with NO authentication — set DSH_PROXY_USER + DSH_PROXY_PASSWORD before any non-loopback exposure (docs/security.md)" >&2
   fi
   caddy run --config "$CADDYFILE" --adapter caddyfile &
   CADDY_PID=$!
   local ready=0
   for _ in $(seq 1 20); do
-    if ! caddy_alive "$CADDY_PID"; then
+    if ! pid_alive "$CADDY_PID"; then
       echo "[dsh-web] caddy failed to start; inspect $CADDYFILE inside the container (not printed: it contains the launch token)" >&2
       return 1
     fi
@@ -433,9 +540,19 @@ reload_caddy() {
   restart_caddy
 }
 
-# --- 栈引导: dsh web → launch token → Caddy ----------------------------------
+# --- 栈引导: 凭据校验 → 鉴权服务 → dsh web → launch token → Caddy ------------
 mkdir -p "$RUNTIME_DIR"
 chmod 700 "$RUNTIME_DIR" 2>/dev/null || true
+if ! validate_proxy_credentials; then
+  exit 1
+fi
+if [ "$auth_enabled" = 1 ]; then
+  start_proxy_auth
+  if ! wait_for_proxy_auth; then
+    echo "[dsh-web] proxy auth bootstrap failed; refusing to serve" >&2
+    exit 1
+  fi
+fi
 start_dsh_web
 if ! wait_for_token; then
   echo "[dsh-web] launch token bootstrap failed; refusing to serve" >&2
@@ -456,7 +573,8 @@ last_token="$(cat "$TOKEN_FILE" 2>/dev/null || true)"
 # --- 监督循环 -------------------------------------------------------------------
 # 单线程轮询(2s): dsh web 退出则重启; launch token 文件缺失则等插件产出(有界,
 # 等不到即退出交给编排层 —— 不静默降级); token 变化(新进程)才重建 Caddyfile
-# 并 caddy reload —— 旧浏览器 cookie 仍然有效, 现有会话不中断。caddy 崩溃则重启。
+# 并 caddy reload —— 旧浏览器 cookie 仍然有效, 现有会话不中断。caddy 崩溃则重启;
+# 鉴权服务崩溃则重启(重启前后的间隙里 Caddy 返回 502, 即 fail-closed)。
 while [ "$STOPPING" = "0" ]; do
   if ! kill -0 "$CHILD_PID" 2>/dev/null; then
     local_status=0
@@ -496,9 +614,17 @@ while [ "$STOPPING" = "0" ]; do
     reload_caddy || exit 1
     last_token="$new_token"
   fi
-  if [ -n "$CADDY_PID" ] && ! caddy_alive "$CADDY_PID"; then
+  if [ -n "$CADDY_PID" ] && ! pid_alive "$CADDY_PID"; then
     echo "[dsh-web] caddy exited; restarting" >&2
     restart_caddy || exit 1
+  fi
+  if [ "$auth_enabled" = 1 ] && ! pid_alive "$AUTH_PID"; then
+    echo "[dsh-web] proxy auth exited; restarting" >&2
+    start_proxy_auth
+    if ! wait_for_proxy_auth; then
+      echo "[dsh-web] proxy auth did not come back; giving up" >&2
+      exit 1
+    fi
   fi
   sleep 2
 done
