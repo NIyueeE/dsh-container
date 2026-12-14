@@ -37,9 +37,6 @@ echo "== container-adapt plugin contract and JS syntax"
 node tests/plugin-unit.mjs
 node --check container/plugin/index.js
 node --check container/plugin/lib/client.js
-node --check container/plugin/scripts/extract-inline-assets.js
-node --check container/plugin/scripts/minify-client.mjs
-node --check container/plugin/scripts/refresh-build-record.mjs
 node --check tests/newest-tag.mjs tests/semver.mjs tests/newest-upstream.mjs tests/compare-tags.mjs
 # semver 稳定版必须高于同核心预发布版; 预发布版在没有稳定版时才是最新。
 [ "$(NEW_TAG=dsh-v0.2.1 EXISTING=$'dsh-v0.2.1\ndsh-v0.2.1-rc.2' node tests/newest-tag.mjs)" = "true" ] \

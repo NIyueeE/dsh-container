@@ -11,8 +11,7 @@
 #
 # 构建流程: git clone 官方仓库 → checkout 指定 tag → pnpm install → pnpm run
 # build:official → 编译 landlock-run (static-musl, 缺它时 workspace-write 沙箱
-# fail-closed) → 三步后处理: 抽内联图 / minify 客户端 / 重算 build record。
-# 三步都 fail-fast, 详见 docs/build.md。
+# fail-closed)。上游自己压缩客户端产物并 emit 客户端图片, 因此没有后处理步骤。
 # entrypoint 行为: dsh-web 守护 dsh web (崩溃自动重启, dsh-restart 手动重启)。
 #   - dsh web 监听 127.0.0.1:3080; 上游拒绝 --host 0.0.0.0。
 #   - Caddy 在 0.0.0.0:3081 反向代理, Host/Origin 原样转发; 外部 authority 由
@@ -23,8 +22,8 @@
 #
 # 版本策略: 工具链故意浮动。debian:13-slim 跟移动 tag, Node 24.x / rust stable /
 # uv latest / apt 包随上游, uv 与 yq 安装脚本不做 checksum; 镜像只验证上游最新
-# tag, 不设版本下限。四个 pin: DSH_TAG、构建期 esbuild 版本、GitHub Actions 的
-# commit SHA、actionlint/zizmor 的容器 digest。详见 docs/build.md。
+# tag, 不设版本下限。三个 pin: DSH_TAG、GitHub Actions 的 commit SHA、
+# actionlint/zizmor 的容器 digest。详见 docs/build.md。
 #
 # 坑:
 #   - /etc/subuid 与 /etc/subgid 各只能有一行 dsh 区间; 重复行让 newuidmap 写出
@@ -33,8 +32,6 @@
 #     store/network 不初始化, 之后每条命令 nil panic。
 #   - PATH 四个目录相对顺序固定: /usr/local/bin → ~/.local/bin → ~/.cargo/bin →
 #     $PNPM_HOME/bin; 镜像优先, 卷上旧镜像留下的工具副本被 PATH 遮蔽。
-#   - minify 必须保留标识符: 同一 combo 的多个产物共享脚本作用域, 改名后模块 body
-#     会调到别的文件的同名 helper, 客户端直接起不来。
 #
 # 工具清单见 docs/tools.md; 部署与卷升级见 docs/deployment.md;
 # 代理、鉴权与 launch token 见 docs/security.md。
@@ -371,15 +368,14 @@ RUN set -eux; \
 
 # ---------------------------------------------------------------------------
 # 11. 从源码构建 dsh(系统层 /opt/deepseek-harness; 构建产物与镜像绑定)
-#     产物后处理顺序固定: 抽图 -> minify -> 重写构建记录(详见文件头说明)。
-#     esbuild 是构建期专用工具: 装进一次性前缀, 用完在同一层删除, 不进最终镜像。
+#     客户端产物就是上游输出: 不抽图、不二次压缩、不改 .dsh-build 记录。
 # ---------------------------------------------------------------------------
 RUN --mount=type=cache,target=/root/.pnpm-store,id=pnpm-store \
     set -eux; \
     export CI=true; \
     cd /opt/deepseek-harness; \
     pnpm install --frozen-lockfile --store-dir /root/.pnpm-store; \
-    # Node 版本必须满足上游 package.json 的 engines(0.2.2-alpha.2 起是 >=24.9.0);
+    # Node 版本必须满足上游 package.json 的 engines(0.3.0 起是 ^24.22.3 || >=26.13.1);
     # 不满足时 fail fast, 而不是让 dsh 在不受支持的运行时上带警告跑。
     node -e 'const semver=require("semver");const e=require("./package.json").engines?.node;if(e&&!semver.satisfies(process.version,e,{includePrerelease:true})){console.error("upstream dsh requires node "+e+", image has "+process.version);process.exit(1)}'; \
     pnpm run build:official; \
@@ -390,12 +386,6 @@ RUN --mount=type=cache,target=/root/.pnpm-store,id=pnpm-store \
     # musl-gcc 由第 1 步的 musl-tools 提供, 产物落在 native/system/packages/linux-*/bin/。
     pnpm exec tsx native/system/scripts/build.ts; \
     ls native/system/packages/linux-*/bin/landlock-run >/dev/null; \
-    npm install --global --prefix /tmp/dsh-build-tools --no-fund --no-audit esbuild@0.25.12; \
-    node /opt/dsh-container-plugin/scripts/extract-inline-assets.js --root /opt/deepseek-harness; \
-    node /opt/dsh-container-plugin/scripts/minify-client.mjs --root /opt/deepseek-harness --esbuild /tmp/dsh-build-tools/bin/esbuild; \
-    node --disable-warning=ExperimentalWarning --experimental-strip-types \
-      /opt/dsh-container-plugin/scripts/refresh-build-record.mjs /opt/deepseek-harness; \
-    rm -rf /tmp/dsh-build-tools; \
     ln -sfn /opt/deepseek-harness/apps/cli/lib/bin.js /usr/local/bin/dsh; \
     chown -R dsh:dsh /opt/deepseek-harness; \
     mkdir -p /etc/dsh-container; \

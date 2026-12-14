@@ -660,11 +660,9 @@ origin_cross="$(curl -sS -b "$cookie_jar" -o /dev/null -w '%{http_code}' \
   --data '{"type":"client-request","rpcId":"1","method":"settings/describe","payload":{"args":{}}}')"
 [ "$origin_cross" = "403" ] || die "Sec-Fetch-Site: cross-site returned $origin_cross, expected 403"
 section "plugin.install"
-# 容器适配插件(container/plugin/)必须随镜像安装。
-# assets/ 只在 extract-inline-assets.js 真的抽出大图时才会创建; 上游改为 emit
-# 图片或不再内联 >=100 KiB 图片时目录可以不存在。是否验证 /container-assets
-# 路由由下方合并包里是否实际出现该前缀的引用决定。
-"$DOCKER" exec "$cid" sh -c 'test -f /opt/dsh-container-plugin/index.js && test -f /opt/dsh-container-plugin/overlay.yml && test -f /opt/dsh-container-plugin/scripts/extract-inline-assets.js && test -f /opt/dsh-container-plugin/scripts/minify-client.mjs && test -f /opt/dsh-container-plugin/scripts/refresh-build-record.mjs' \
+# 容器适配插件(container/plugin/)必须随镜像安装。镜像不再做构建期后处理
+# (抽图 / minify / 重算 build record 都已删除), 因此只需 host 与 overlay 两个文件。
+"$DOCKER" exec "$cid" sh -c 'test -f /opt/dsh-container-plugin/index.js && test -f /opt/dsh-container-plugin/overlay.yml' \
   || die "container-adapt plugin files missing in the image"
 
 section "sandbox.landlock"
@@ -677,8 +675,10 @@ section "sandbox.landlock"
   || die "sandbox backend (landlock-run) missing or not enforced in the image"
 
 section "client.assets"
-# 客户端产物: 内联大图必须已抽成 /container-assets/<内容哈希> 文件, 产物必须已
-# 压缩(minify 后处理)。合并包是 settings-account 所在的那个 57 模块 combo。
+# 客户端产物: 上游自己压缩 bundle, 并把客户端图片 emit 成 lib/assets 文件(由
+# /plugins/<包名>/assets/... 提供), 镜像不再抽图或二次压缩。这里守住两条:
+# 合并包里不得出现 >=100 KiB 的内联 base64 图, 且 settings-account 所在的初始
+# combo 线上体积不得显著增长。合并包 URL 从服务端渲染的索引里取。
 combo_url="$(grep -oE "plugins/\?\?[^\"' ]*" <<<"$index_html" | grep -m1 'dsh-client-ui-settings-account' || true)"  # ok: probe-asserted-below
 # 服务端渲染的索引把 URL 里的 & 转义成 &amp; —— 直接拿去 curl 会 404(参数名变成
 # "amp;rev")。注意 bash 的 ${var//pat/rep} 里替换串的 & 表示"匹配到的文本", 必须写成
@@ -696,27 +696,18 @@ esac
 combo_body="$(mktemp)"
 combo_bytes="$(curl -fsS -b "$cookie_jar" --compressed -o "$combo_body" -w '%{size_download}' "http://127.0.0.1:3081${combo_url}")" \
   || die "fetching the combined client bundle failed"
-# 抽图阈值是"解码后 >= 100 KiB" = base64 载荷 >= 136536 字符(4*ceil(102400/3))。
+# 阈值是"解码后 >= 100 KiB" = base64 载荷 >= 136536 字符(4*ceil(102400/3))。
 # 用 grep -oE + awk 而不是 `{136536,}` 这类巨大重复量词: 部分 grep(如 Debian 13 的
 # 3.11)对这种量词直接报 "Regular expression too big" 并以 2 退出, 而 if 会把非零
-# 当成"没命中", 断言就静默失效了。抽图后处理一旦没跑, 这里必然命中。
+# 当成"没命中", 断言就静默失效了。上游一旦把大图重新内联, 这里必然命中 ——
+# 那是明确的回退信号, 不能在镜像里无补救地放过。
 if grep -oE 'base64,[A-Za-z0-9+/=]+' "$combo_body" \
   | awk 'length($0) >= 136536 { hit = 1 } END { exit hit ? 0 : 1 }'; then
-  die "served client bundle still inlines a large base64 image (extract-inline-assets did not run)"
+  die "served client bundle inlines a large base64 image (did upstream re-inline a client asset?)"
 fi
-# 上游若自己改为 emit 文件, /container-assets 引用会消失 —— 那是正常演进, 只在下游
-# 真有引用时验证路由; 但"大图内联"永远不允许回归(上面的断言)。
-asset_path="$(grep -oE '/container-assets/[0-9a-f]{16,64}\.(png|jpeg|jpg|webp|gif)' "$combo_body" | head -n1 || true)"  # ok: probe-asserted-below
-if [ -n "$asset_path" ]; then
-  asset_headers="$(curl -fsS -b "$cookie_jar" -D - -o /dev/null "http://127.0.0.1:3081${asset_path}")" \
-    || die "GET ${asset_path} (extracted client image) failed"
-  printf '%s' "$asset_headers" | grep -qi 'content-type: image/' \
-    || die "${asset_path} is not served with an image content type"
-  printf '%s' "$asset_headers" | grep -qi 'cache-control: public, max-age=31536000, immutable' \
-    || die "${asset_path} lacks the immutable Cache-Control header"
-fi
-# minify 断言: 压缩后合并包实测约 1.0 MiB 线上字节(未处理基线为 5.06 MiB), 上限留 3 倍
-# 余量。上游显著增长或 minify 步骤被跳过时会在这里失败 —— 那正是需要重新测量的信号。
+# 体积断言: 0.3.0 实测该 combo 约 1.9 MiB 线上字节(上游已压缩产物), 上限 3 MiB
+# 留约 1.6 倍余量。上游显著增长或压缩被关掉时会在这里失败 —— 那正是需要重新
+# 测量的信号。
 [ "$combo_bytes" -lt 3145728 ] \
   || die "combined client bundle is ${combo_bytes} bytes gzipped; expected < 3 MiB (re-measure if upstream grew)"
 rm -f "$combo_body"

@@ -6,20 +6,21 @@
 //   2. 隐藏"打开配置文件"按钮: 容器无桌面, 上游 openSettingsDocument 无
 //      headless 兜底(会 spawn 原生文本编辑器命令扑空)—— 让 settings/describe
 //      报告 hasDocument:false, 浏览器侧 SettingsDocumentAction 按上游自身逻辑
-//      (status !== 'ready' → 不渲染)让按钮整个消失, 不引入任何浏览器侧代码;
-//   3. 提供构建期抽出的客户端图片(/container-assets/<内容哈希>.<ext>): 见
-//      scripts/extract-inline-assets.js —— 上游把 8 张引导插画内联成 base64,
-//      占合并包 49%, 抽成文件后只在真正进入该页时才请求。
+//      (status !== 'ready' → 不渲染)让按钮整个消失, 不引入任何浏览器侧代码。
+//
+// 构建期没有后处理: 上游自己压缩客户端产物, 并把客户端图片 emit 成真实文件
+// (由 /plugins/<包名>/assets/<内容哈希> 提供), 所以这里只剩进程内适配。
 //
 // 遵循上游插件规范: 导出 name/inject/apply/Config; 只用 inject 声明过的服务;
-// 资源注册走 ctx.effect 的 disposer; 日志走 ctx.logger; 实例级可变参数是
-// Config 字段(从 overlay 条目的 config 传入), 不读环境变量。
+// 日志走 ctx.logger; 实例级可变参数是 Config 字段(从 overlay 条目的 config
+// 传入), 不读环境变量。
 //
 // 上游核对:
 //   - 带进程 launch token 的登录 URL: 0.2.3 起由 host-authentication-token 插件
-//     作为 `dsh web` 条目推进 `webserver/entry-url` 事件; 0.2.2 及更早由
-//     Connection.authenticatedUrl() 直接返回。两条路径都只读 URL 的 token 参数,
-//     插件自己不生成凭证; token 只用于首次浏览器登录, 不在插件内交换 cookie;
+//     作为 `dsh web` 条目推进 `webserver/entry-url` 事件; 0.2.2 及更早的
+//     Connection.authenticatedUrl() 已在 0.3.0 移除, 镜像也不再保留那条回退
+//     (版本策略只保证上游最新 tag)。插件自己不生成凭证, token 只用于首次
+//     浏览器登录, 不在插件内交换 cookie;
 //   - dsh 的浏览器会话 cookie 由 Connection 在 index token 交换时 Set-Cookie,
 //     天然带 HttpOnly/SameSite=Strict, 并绑定浏览器实际使用的 authority;
 //   - dsh 的 Host/Origin 围栏原样生效: 外部 authority 由 dsh-web 的
@@ -42,13 +43,13 @@
 //   杀掉容器, 避免重启策略下的崩溃循环)。浏览器仍可直接打开 dsh 打印的
 //   token URL 登录, 不依赖这个重定向。
 import { randomUUID } from 'node:crypto'
-import { createReadStream, existsSync } from 'node:fs'
-import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { pipeline } from 'node:stream/promises'
 
 export const name = 'dsh-container-adapt'
-export const inject = ['webServer', 'connection', 'settingsController']
+// webServer 是 token 的唯一来源(webserver/entry-url 由它 emit), 也把插件限制在
+// 有 Web 服务的 profile; settingsController 是第 2 项职责的落点。
+export const inject = ['webServer', 'settingsController']
 
 /**
  * launch token 状态文件所在目录: 默认值与 `container/dsh-web.sh` 的 `RUNTIME_DIR`
@@ -94,22 +95,7 @@ export const Config = {
   },
 }
 
-/** 抽图产物目录与路由前缀(与 scripts/extract-inline-assets.js 的默认输出一致, 镜像布局固定)。 */
-const ASSET_ROUTE = '/container-assets'
-const ASSET_DIR = '/opt/dsh-container-plugin/assets'
-
-/** 只接受抽图脚本写出的内容哈希文件名 —— 这条正则本身就是路径穿越防护。 */
-const ASSET_NAME = /^[0-9a-f]{16,64}\.(?:png|jpe?g|webp|gif)$/
-const ASSET_TYPES = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-  gif: 'image/gif',
-}
-const ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable'
-
-/** token 取用/写入的重试次数与间隔(覆盖启动瞬间 connection 未就绪与写盘瞬时失败)。 */
+/** token 取用/写入的重试次数与间隔(覆盖入口事件晚到与写盘瞬时失败)。 */
 const WRITE_RETRIES = 5
 const WRITE_RETRY_DELAY_MS = 500
 
@@ -127,21 +113,6 @@ async function writeFileAtomically(file, content) {
   } finally {
     await rm(tmpFile, { force: true })
   }
-}
-
-/**
- * 上游 0.2.2 及更早: Connection 自己发带进程 token 的登录 URL。0.2.3-alpha.1 把
- * 这个能力挪进 host-authentication-token 插件后方法消失, 这里返回 undefined,
- * 由下面的 webserver/entry-url 路径接手。
- * @param ctx - 注入 webServer/connection 的 Cordis 上下文。
- * @returns URL-safe 的 launch token, 或当前上游不提供该方法时的 undefined。
- */
-function legacyLaunchToken(ctx) {
-  const authenticatedUrl = ctx.connection?.authenticatedUrl
-  if (typeof authenticatedUrl !== 'function') return undefined
-  const token = new URL(authenticatedUrl(`http://127.0.0.1:${String(ctx.webServer.port)}/`))
-    .searchParams.get(TOKEN_QUERY)
-  return token !== null && TOKEN_PATTERN.test(token) ? token : undefined
 }
 
 /**
@@ -169,8 +140,8 @@ function tokenFromEntryUrls(entries) {
 
 /**
  * 把 launch token 原子写入状态文件。读 token 与写盘放在同一个重试循环里:
- * 上游 0.2.2 的 connection 在启动瞬间可能还没就绪, 写盘也可能遇到瞬时错误,
- * 两者都不该让 dsh-web 空等 120s 后 fail-fast。
+ * 入口 URL 事件可能晚于插件激活, 写盘也可能遇到瞬时错误, 两者都不该让
+ * dsh-web 空等 120s 后 fail-fast。
  * @param ctx - 插件上下文(日志走 ctx.logger)。
  * @param tokenFile - launch token 状态文件路径。
  * @param readToken - 每轮重试重新取 token 的函数。
@@ -256,42 +227,13 @@ function forceNoSettingsDocument(controller, logger) {
   logger.info('settings describe wrapped: hasDocument forced to false')
 }
 
-/**
- * 提供构建期抽出的客户端图片(见 scripts/extract-inline-assets.js)。只认内容哈希
- * 文件名, 命中即流式返回整文件并带 immutable 缓存头(与 dsh 给 /plugins/* 的策略
- * 一致); 图片本身是压缩格式, webserver 的 gzip 中间件按 content-type 跳过。
- * @returns {(req: object, res: object) => Promise<void>} webServer 前缀路由处理器。
- */
-function createAssetHandler() {
-  return async (req, res) => {
-    const path = new URL(req.url ?? '/', 'http://container-assets').pathname.slice(ASSET_ROUTE.length + 1)
-    if (!ASSET_NAME.test(path)) {
-      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('not found')
-      return
-    }
-    const file = join(ASSET_DIR, path)
-    try {
-      const info = await stat(file)
-      res.writeHead(200, {
-        'content-type': ASSET_TYPES[path.slice(path.lastIndexOf('.') + 1).toLowerCase()],
-        'content-length': info.size,
-        'cache-control': ASSET_CACHE_CONTROL,
-      })
-      await pipeline(createReadStream(file), res)
-    } catch {
-      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('not found')
-    }
-  }
-}
-
 /** 挂载: token 写入不阻塞插件激活(失败由 dsh-web 的等待超时兜底)。 */
 export function apply(ctx, config) {
   // 0) 日志可见性: 本 profile 无 console exporter, 自接一个(只导出本插件日志)。
   exportOwnLogs(ctx)
 
-  // 1) 把 launch token 交给 Caddy 的登录重定向。上游 0.2.3 起 URL 从
-  //    webserver/entry-url 事件来(可能晚于插件激活), 更早的版本从
-  //    Connection.authenticatedUrl() 来; 取到一次即不再重复写。
+  // 1) 把 launch token 交给 Caddy 的登录重定向。URL 从 webserver/entry-url
+  //    事件来(可能晚于插件激活); 取到一次即不再重复写。
   const tokenFile = join(config.runtimeDir, TOKEN_FILENAME)
   let tokenWritten = false
   const adoptToken = (readToken, source) => {
@@ -300,35 +242,13 @@ export function apply(ctx, config) {
       if (written) tokenWritten = true
     })
   }
-  if (typeof ctx.connection?.authenticatedUrl === 'function') {
-    adoptToken(() => legacyLaunchToken(ctx), 'connection.authenticatedUrl')
-  } else {
-    ctx.on('webserver/entry-url', (_baseUrl, entries) => {
-      // entries 在 emit 返回后才完整, 见 tokenFromEntryUrls()。
-      queueMicrotask(() => { adoptToken(() => tokenFromEntryUrls(entries), 'webserver/entry-url') })
-    })
-  }
+  ctx.on('webserver/entry-url', (_baseUrl, entries) => {
+    // entries 在 emit 返回后才完整, 见 tokenFromEntryUrls()。
+    queueMicrotask(() => { adoptToken(() => tokenFromEntryUrls(entries), 'webserver/entry-url') })
+  })
 
   // 2) 隐藏"打开配置文件"按钮: 上游把 hasDocument 当作"本地文档可用"信号,
   //    只有它为真时 SettingsDocumentAction 才渲染。容器无桌面且该操作无
   //    headless 兜底, 因此包 controller 实例的 describe(见文件头"上游核对")。
   forceNoSettingsDocument(ctx.settingsController, ctx.logger)
-
-  // 3) 抽图路由: webServer.register() 返回 disposer, 用 ctx.effect 登记
-  //    (上游 gateway 注册 mux 路由同款写法)。
-  if (!existsSync(ASSET_DIR)) {
-    ctx.logger.warn(`${ASSET_DIR} is missing; extracted client images will 404`)
-  }
-  ctx.effect(
-    // auth 必须显式写 anonymous: 上游 0.2.3 起 WebRoute 的 auth 默认是 required,
-    // 而抽出的图片是公开静态资源(与旧版本行为一致)。浏览器请求本来带会话
-    // cookie, Caddy 才是网络边界。
-    () => ctx.webServer.register({
-      kind: 'prefix',
-      path: ASSET_ROUTE,
-      auth: 'anonymous',
-      handler: createAssetHandler(),
-    }),
-    'container-adapt: extracted client image route',
-  )
 }
