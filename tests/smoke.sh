@@ -955,7 +955,14 @@ grep -qi '^set-cookie:.*Max-Age=0' "$logout_headers" || die "logout did not clea
 after_logout="$(curl -s -o /dev/null -w '%{http_code}' -b "$auth_cookie_jar" -H 'Accept: text/html' http://127.0.0.1:3082/)"
 [ "$after_logout" = "302" ] || die "after logout the browser was not redirected to /login ($after_logout)"
 
-# 6. fail-closed: 鉴权服务挂掉时 Caddy 必须 502(不能放行), supervisor 随后拉起它。
+# 6a. 先用一个独立会话登录: 下面的 fail-closed 组要验证"重启后旧会话仍有效",
+#      而 5c 的登出已经清掉了 auth_cookie_jar, 不能拿它当证据。
+persist_jar="$auth_tmp/persist.jar"
+persist_login="$(curl -s -o /dev/null -w '%{http_code}' -c "$persist_jar" -X POST \
+  -d 'username=smoke&password=smoke-pass' http://127.0.0.1:3082/login)"
+[ "$persist_login" = "303" ] || die "could not sign in before the fail-closed check ($persist_login)"
+
+# 6b. fail-closed: 鉴权服务挂掉时 Caddy 必须 502(不能放行), supervisor 随后拉起它。
 #    pkill 匹配进程命令行里的 proxy-auth.mts; `[.]` 让模式文本本身不被匹配到
 #    (既不会杀掉执行它的 sh, 也不会杀掉外层 smoke 的 bash)。
 fail_closed="$("$DOCKER" exec "$auth_cid" sh -c 'pkill -f "proxy-auth[.]mts"; sleep 0.2; for i in 1 2 3 4 5; do curl -s --noproxy "*" -o /dev/null -w "%{http_code}" http://127.0.0.1:3081/login; echo; done' 2>/dev/null | grep -c '^502$' || true)"  # ok: probe-asserted-below
@@ -974,11 +981,17 @@ case "$auth_log" in
   *) die "the supervisor did not log a proxy auth restart" ;;
 esac
 
-# 会话密钥落盘在 $DSH_HOME: 鉴权服务重启(以及 dsh 重启)后旧会话仍然有效。
+# 6c. 会话密钥落盘在 $DSH_HOME: 鉴权服务重启后旧会话仍然有效。有效的代理会话
+#     让浏览器导航走到 dsh 自己的 token 交换(302 到 /?token=...), 会话失效时
+#     则是 302 到 /login?next=..., 所以断言 Location, 而不是状态码。
 session_after="$("$DOCKER" exec "$auth_cid" sh -c 'stat -c %a /tmp/dsh-smoke-auth-home/container-proxy-auth/secret')"
 [ "$session_after" = "600" ] || die "the proxy auth secret is not 0600 (got $session_after)"
-auth_root_after="$(curl -sS -b "$auth_cookie_jar" -c "$auth_cookie_jar" -o /dev/null -w '%{http_code}' http://127.0.0.1:3082/)"
-[ "$auth_root_after" = "200" ] || die "the proxy session did not survive the auth restart ($auth_root_after)"
+persist_location="$(curl -sS -b "$persist_jar" -H 'Accept: text/html' -o /dev/null -D - \
+  http://127.0.0.1:3082/ | tr -d '\r' | sed -n 's/^[Ll]ocation:[[:space:]]*//p')"
+case "$persist_location" in
+  *token=*) ;;
+  *) die "the proxy session did not survive the auth restart (Location: '${persist_location:-none}')" ;;
+esac
 
 # 6b. HEALTHCHECK 必须跟着鉴权服务走: SIGSTOP 让它不应答但不退出(supervisor 不会
 #     重启它), 探针要失败; SIGCONT 后必须恢复健康。
