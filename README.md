@@ -50,13 +50,13 @@ cookie from then on, so there is no separate login form.
 | dsh | Built from the official source tag into `/opt/deepseek-harness` (`DSH_TAG` pinnable; `latest` builds the newest upstream tag, the only one the smoke gate verifies); no runtime auto-update |
 | Exposure | Caddy reverse proxy (`0.0.0.0:3081` → dsh's `127.0.0.1:3080`); preserves the browser `Host`/`Origin`, redirects the first visit to dsh's login token, and keeps optional basic auth |
 | Supervisor | `dsh web` auto-restarts on exit; `docker exec dsh dsh-restart` restarts it manually |
-| Remote compatibility | One container-adapt plugin (`container/plugin/`, mounted via `dsh --patch`): writes dsh's launch token for the proxy login redirect (the browser holds the session cookie), hides the headless-hostile "Open config file" button (`describe` reports no local document), serves the build-time-extracted images from `/container-assets/*`, and registers a built-in card on the Plugins page |
+| Remote compatibility | One container-adapt plugin (`container/plugin/`, mounted via `dsh --patch`): writes dsh's launch token for the proxy login redirect (the browser holds the session cookie), hides the headless-hostile "Open config file" button (`describe` reports no local document), and registers a built-in card on the Plugins page |
 | Observability | OCI labels, `HEALTHCHECK` (validates expected unauthenticated statuses on 3080 + 3081) |
 | Runtime user | uid 1000 (`dsh`), passwordless sudo; `/home/dsh` is the persisted user layer |
 
 ## Container-adapt plugin
 
-Container-side adaptation of upstream dsh (0.2.1-alpha.3 and newer) is one Cordis plugin, shipped at
+Container-side adaptation of upstream dsh (0.2.3 and newer) is one Cordis plugin, shipped at
 `/opt/dsh-container-plugin` and mounted into the web profile with `dsh --patch`:
 
 - Launch-token redirect: the plugin writes dsh's launch token to `/tmp/dsh-caddy/launch-token`; Caddy
@@ -66,13 +66,11 @@ Container-side adaptation of upstream dsh (0.2.1-alpha.3 and newer) is one Cordi
   UI logic never renders "Open config file"; settings persist on the mounted volume under `~/.dsh`.
 - Plugins page card: a small client half registers a built-in `plugins.item` card, with no
   enable/disable switch, plus a detail page that links the project repository.
-- Payload post-processing: three build-time steps after `pnpm run build:official` extract images
-  inlined at ≥ 100 KiB to `/container-assets/<content-hash>`, minify the client bundles with esbuild,
-  and refresh the `.dsh-build` record.
+- Client payload: the image ships upstream's client build unmodified. Upstream already minifies its
+  bundles and emits client images as files, so there is no build-time post-processing.
 
 Anything upstream makes redundant is deleted in the commit after its tag; the contract and
-simplification triggers are in [docs/upstream-contract.md](docs/upstream-contract.md), the build steps
-in [docs/development.md](docs/development.md).
+simplification triggers are in [docs/upstream-contract.md](docs/upstream-contract.md).
 
 ## Networking & security
 
@@ -84,7 +82,8 @@ in [docs/development.md](docs/development.md).
 - Session held by the browser: a first visit without a cookie is 302'd to dsh's launch token; dsh sets the cookie and nothing is injected
   server side. DeepSeek account sign-in still needs a loopback origin (an SSH tunnel), see [docs/remote-access.md](docs/remote-access.md).
 - Streams and payload: SSE/WebSocket pass through unbuffered (verified against Caddy 2.6) with the 2 s heartbeat intact. A cold page load is
-  **≈1.6 MiB on the wire** against ≈5.8 MiB upstream; the client-plugin bundle drops from 5.06 MiB to ≈1.0 MiB gzip. The index is `no-store` and `/assets/*` is `immutable`.
+  **≈2 MiB on the wire** (the combined client-plugin bundle is ≈1.9 MiB gzip; the image ships upstream's own compressed build unchanged).
+  The index is `no-store` and `/assets/*` is `immutable`.
 - Telemetry: `DSH_TELEMETRY_MODE=DISABLED` in the entrypoint keeps the OTel feedback uploader silent unless you opt back in; upstream's
   DeepSeek session-log contributor is on by default and attaches session-log suffixes to DeepSeek API requests, see [docs/security.md](docs/security.md).
 - Extra args: `["--port", "8080"]` in the container command moves the internal port only; `3081` stays exposed.

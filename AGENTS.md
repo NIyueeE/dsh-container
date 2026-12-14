@@ -23,7 +23,7 @@ release label.
 | Path | Purpose |
 |---|---|
 | `Containerfile` | Image build: Debian slim base, Node 24 + pnpm, static `landlock-run`, image-owned rust/uv toolchain, podman/crun/Caddy/gh, baked agent CLI + diagnostics tools, source-built dsh (`/opt/deepseek-harness`), entrypoint |
-| `container/` | `entrypoint.sh`, the `dsh-web` supervisor, `dsh-restart.sh`, `healthcheck.sh`, and `plugin/`: the single container-adaptation point (launch token, hidden settings-document button, `/container-assets`, Plugins card, three build-time post-processing steps) |
+| `container/` | `entrypoint.sh`, the `dsh-web` supervisor, `dsh-restart.sh`, `healthcheck.sh`, and `plugin/`: the single container-adaptation point (launch token, hidden settings-document button, Plugins card; no build-time post-processing) |
 | `tests/` | `smoke.sh` (**the only heavy gate**, fails closed), `validate-static.sh` (single-source light gate), `validate-docs.py`, `plugin-unit.mjs`, the shared semver helpers |
 | `.github/workflows/` | `ci.yml` (light gate + heavy admission), `smoke.yml` (**the only heavy gate**; never tags, pushes, comments, or writes the repository), `publish.yml` (`push: tags: ['dsh-v*']` is the **only** release trigger), `upstream-tag.yml` (watcher), `maintenance.yml` |
 | `docs/`, `examples/` | User-facing guides (English) and the Compose/Quadlet deployment examples; per-file roles in [docs/development.md](docs/development.md#directory-structure) |
@@ -119,10 +119,9 @@ Image tags, gates, repair dispatch, release notes: [docs/releasing.md](docs/rele
   and never upgrade tools by mutating the volume; the image owns the toolchain.
 - **In-image toolchain versions float on purpose. Do not pin them.** Do not add `pkg=version` pins, a Node patch
   pin, a `yq==` constraint, installer checksums, or a Dependabot `docker` entry as "hardening", and do not describe
-  builds as bit-reproducible (rebuilds are not). Keep the four deliberate pins: `DSH_TAG` (release identity),
-  `esbuild` (client artifacts are post-processed, so a minifier change alters a tested product), action commit
-  SHAs, and the actionlint/zizmor image digests; `BASE_IMAGE`/`RUST_TOOLCHAIN`/`UV_VERSION` stay one-off build
-  args, not CI surface ([docs/build.md](docs/build.md#toolchain-versions-float-by-design)).
+  builds as bit-reproducible (rebuilds are not). Keep the three deliberate pins: `DSH_TAG` (release identity),
+  action commit SHAs, and the actionlint/zizmor image digests; `BASE_IMAGE`/`RUST_TOOLCHAIN`/`UV_VERSION` stay
+  one-off build args, not CI surface ([docs/build.md](docs/build.md#toolchain-versions-float-by-design)).
 - **`dsh` has passwordless sudo** (`%sudo ALL=(ALL) NOPASSWD:ALL`): uid 1000 can reach root, so treat the
   container root as reachable by the agent.
 - **podman serves in-container rootless work**: subuid/subgid carry the `dsh` range exactly once per file, with
@@ -175,13 +174,9 @@ tag; see [docs/releasing.md](docs/releasing.md).
    return 200. With basic auth set, the same flow must return **401 without credentials and succeed with them**,
    `/api/remote.mux` must still answer `101` with only the cookie, setting one auth variable must exit nonzero, and
    one container with `HTTP_PROXY`/`NODE_USE_ENV_PROXY=1` must prove the `--noproxy` probes. Always test in the built image.
-6. If you touched the container-adapt plugin (`/container-assets`, the `Config` field, the client half, a
-   post-processing script), run `node tests/plugin-unit.mjs` and, in the built image, the smoke assertions: no
-   `__DSH_TRANSPORT__` row and the `@dsh-container/adapt` boot row in the served index, the Plugins card and
-   project link rendering (headless browser), the plugin's `ctx.logger` line in the container log, no inline
-   image ≥ 100 KiB in the combined bundle, `/container-assets/<hash>` answered as `image/*` + `immutable`, and a
-   build record matching the delivered artifacts. **If you change the minification profile, also verify a
-   processed tree in a headless browser**
-   ([docs/development.md](docs/development.md#verifying-a-processed-payload-in-a-headless-browser)): concatenated
-   artifacts share one script scope, and renamed identifiers break the boot in ways no static check catches.
+6. If you touched the container-adapt plugin (the `Config` field, the client half, the overlay), run
+   `node tests/plugin-unit.mjs`, and in the built image the smoke assertions: no `__DSH_TRANSPORT__` row and the
+   `@dsh-container/adapt` boot row in the served index, the Plugins card and project link rendering (headless
+   browser; [docs/development.md](docs/development.md#verifying-a-plugin-change-in-a-headless-browser)), the
+   plugin's `ctx.logger` line in the container log, and no inline image ≥ 100 KiB in the combined bundle.
 7. Full gate: `just test IMAGE TAG [PLATFORM]` wraps `tests/smoke.sh` (needs the image's build tag and platform).

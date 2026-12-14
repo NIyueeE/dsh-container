@@ -46,20 +46,20 @@ sudo systemctl enable --now dsh.service
 | dsh | 从官方源码 tag 构建至 `/opt/deepseek-harness`(`DSH_TAG` 可钉版本;`latest` 构建上游最新 tag,这也是 smoke 门唯一验证的版本);运行期无自动更新 |
 | 暴露方式 | Caddy 反向代理(`0.0.0.0:3081` → dsh 的 `127.0.0.1:3080`);保留浏览器 `Host`/`Origin`,首次访问重定向到 dsh 的登录 token,保留可选 basic auth |
 | 守护 | `dsh web` 退出自动重启;`docker exec dsh dsh-restart` 手动重启 |
-| 远程兼容 | 一个容器适配插件(`container/plugin/`,经 `dsh --patch` 挂载):把 dsh 的 launch token 写给代理登录重定向(浏览器自己持有会话 cookie)、无桌面环境下隐藏"打开配置文件"按钮(`describe` 报告无本地文档)、`/container-assets/*` 提供构建期抽出的图片,并在插件页注册内置卡片 |
+| 远程兼容 | 一个容器适配插件(`container/plugin/`,经 `dsh --patch` 挂载):把 dsh 的 launch token 写给代理登录重定向(浏览器自己持有会话 cookie)、无桌面环境下隐藏"打开配置文件"按钮(`describe` 报告无本地文档),并在插件页注册内置卡片 |
 | 可观测性 | OCI labels、`HEALTHCHECK`(校验 3080 + 3081 的预期未登录状态码) |
 | 运行用户 | uid 1000(`dsh`),免密 sudo;`/home/dsh` 为持久化用户层 |
 
 ## 容器适配插件
 
-对上游 dsh(0.2.1-alpha.3 及更新版本)的容器侧适配集中在一个 Cordis 插件里,随镜像装在 `/opt/dsh-container-plugin`,经 `dsh --patch` 挂载进 web profile:
+对上游 dsh(0.2.3 及更新版本)的容器侧适配集中在一个 Cordis 插件里,随镜像装在 `/opt/dsh-container-plugin`,经 `dsh --patch` 挂载进 web profile:
 
 - launch token 登录重定向:插件把 dsh 的 launch token 写到 `/tmp/dsh-caddy/launch-token`;对没有会话 cookie 的浏览器,Caddy 302 到 `/?token=...`,dsh 随后 Set-Cookie(`HttpOnly; SameSite=Strict`),会话由浏览器自己持有。
 - 隐藏"打开配置文件"按钮:`settings/describe` 报告 `hasDocument: false`,按钮按上游自身 UI 逻辑不再渲染;设置项仍持久化在挂载卷的 `~/.dsh` 下。
 - 插件页内置卡片:一个很小的客户端 half 注册 `plugins.item` 卡片(没有启用/关闭开关),详情页链接项目仓库。
-- 产物后处理:`pnpm run build:official` 之后的三步构建期处理把 ≥ 100 KiB 的内联图片抽成 `/container-assets/<内容哈希>`、用 esbuild 压缩客户端 bundle、刷新 `.dsh-build` 构建记录。
+- 客户端产物:镜像原样使用上游构建产物,上游自己压缩 bundle 并把客户端图片 emit 成文件,因此没有构建期后处理。
 
-上游一旦让某部分冗余,该部分就在上游 tag 之后的那次 commit 里删掉;契约与简化触发器见 [docs/upstream-contract.md](docs/upstream-contract.md),构建步骤见 [docs/development.md](docs/development.md)。
+上游一旦让某部分冗余,该部分就在上游 tag 之后的那次 commit 里删掉;契约与简化触发器见 [docs/upstream-contract.md](docs/upstream-contract.md)。
 
 ## 网络与安全
 
@@ -70,8 +70,8 @@ sudo systemctl enable --now dsh.service
   `/api/remote.mux` 例外,靠 `SameSite=Strict` 会话 cookie 认证。
 - 会话由浏览器持有:首次无 cookie 访问被 302 到 dsh 的 launch token;dsh Set-Cookie 之后由浏览器自己携带,服务端不做注入。
   DeepSeek 账号登录仍要求浏览器 origin 是 loopback(SSH 隧道),见 [docs/remote-access.md](docs/remote-access.md)。
-- 流与体积:SSE/WebSocket 无缓冲直通(已对 Caddy 2.6 验证),dsh 的 2 秒心跳保持完整。冷启动整页 **≈1.6 MiB(线上字节)**,
-  上游未处理产物约 5.8 MiB;合并后的 client-plugin bundle 从 5.06 MiB gzip 降到约 1.0 MiB gzip。索引 `no-store`,`/assets/*` 标 `immutable`。
+- 流与体积:SSE/WebSocket 无缓冲直通(已对 Caddy 2.6 验证),dsh 的 2 秒心跳保持完整。冷启动整页 **≈2 MiB(线上字节)**,
+  其中合并后的 client-plugin bundle 约 1.9 MiB gzip,镜像原样使用上游已压缩的产物。索引 `no-store`,`/assets/*` 标 `immutable`。
 - 遥测:entrypoint 设置 `DSH_TELEMETRY_MODE=DISABLED`,OTel 反馈上报在你显式打开前不发送任何内容;上游的 DeepSeek
   会话日志贡献者默认开启,会把会话日志后缀附加到 DeepSeek API 请求上,见 [docs/security.md](docs/security.md)。
 - 附加参数:通过容器 command 传 `["--port", "8080"]` 只改内部端口;`3081` 仍是对外端口。
