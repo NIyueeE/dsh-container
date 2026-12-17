@@ -88,8 +88,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tags="$(gh api --paginate "repos/$UPSTREAM_REPO/tags?per_page=100" --jq '.[].name' \
-            | grep -E '^dsh-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || true)"
+          if ! names="$(gh api --paginate "repos/$UPSTREAM_REPO/tags?per_page=100" --jq '.[].name')"; then
+            echo "failed to list tags for upstream repository $UPSTREAM_REPO" >&2
+            exit 1
+          fi
+          tags="$(grep -E '^dsh-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' <<<"$names" || true)"
           comparison="$(UPSTREAM_TAGS="$tags" SELF_TAGS='' node tests/compare-tags.mjs)"
           tag="$(jq -r '.upstream' <<<"$comparison")"
           [ -n "$tag" ] || { echo "no upstream dsh-v* tag found" >&2; exit 1; }

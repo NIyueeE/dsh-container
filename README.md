@@ -85,7 +85,7 @@ simplification triggers are in [docs/upstream-contract.md](docs/upstream-contrac
 - Streams and payload: SSE/WebSocket pass through unbuffered (verified against Caddy 2.6) with the 2 s heartbeat intact. A cold page load is
   **≈2 MiB on the wire** (the combined client-plugin bundle is ≈1.9 MiB gzip; the image ships upstream's own compressed build unchanged).
   The index is `no-store` and `/assets/*` is `immutable`.
-- Telemetry: `DSH_TELEMETRY_MODE=DISABLED` in the entrypoint keeps the OTel feedback uploader silent unless you opt back in; upstream's
+- Telemetry: `DSH_TELEMETRY_MODE=DISABLED` in the entrypoint keeps upstream telemetry uploads silent unless you opt back in; upstream's
   DeepSeek session-log contributor is on by default and attaches session-log suffixes to DeepSeek API requests, see [docs/security.md](docs/security.md).
 - Extra args: `["--port", "8080"]` in the container command moves the internal port only; `3081` stays exposed.
 
@@ -100,7 +100,7 @@ covers the rest.
 | `DSH_PROXY_USER` / `DSH_PROXY_PASSWORD` | *(empty)* | Account/password login page on the exposed proxy (recommended for any non-loopback deployment); set both or neither. `/api/remote.mux` is exempt and uses the dsh session cookie |
 | `DSH_PUBLIC_URL` | `http://127.0.0.1:3081/` | Browser-facing root advertised to dsh/agent context and used by the launch-token URL. Set it to the real external URL for LAN/public; it grants no trust |
 | `DSH_TRUSTED_HOST` | *(empty; derived from `DSH_PUBLIC_URL`)* | Comma-separated extra authorities (host or host:port) accepted by dsh's fence and Caddy's Host allowlist |
-| `DSH_TELEMETRY_MODE` | `DISABLED` | OTel feedback-upload policy; `FEEDBACK_ONLY` restores the upstream default (uploads on explicit feedback), `DISABLED` keeps the OTel path local. It does **not** control the DeepSeek session-log contributor ([security.md](docs/security.md)) |
+| `DSH_TELEMETRY_MODE` | `DISABLED` | Telemetry policy: `DISABLED` keeps feedback and product-analytics uploads off and is accepted by every supported release; newer dsh releases also accept `FEEDBACK_ONLY` or a comma-separated channel list such as `FEEDBACK,PRODUCT` ([security.md](docs/security.md)). It does **not** control the DeepSeek session-log contributor |
 
 Everything else uses built-in defaults: dsh data at `~/.dsh`, cwd `$HOME`, writable caches under
 `~/.cargo` / `~/.local/share`, image-owned tools in `/usr/local/bin` and `/opt/rust`. dsh/agent

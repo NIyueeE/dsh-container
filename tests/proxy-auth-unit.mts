@@ -6,8 +6,9 @@
 //      任何响应都不带 WWW-Authenticate(浏览器因此不会弹原生框);
 //   3. 登录: 错误口令不建会话; 正确口令 303 + cookie 属性(HttpOnly/SameSite/Path,
 //      勾选"保持登录"才有 Max-Age, https 时加 Secure);
-//   4. 会话: 篡改、过期、换用户名、换口令都拒绝; Basic 凭据仍可用;
+//   4. 会话: 篡改、过期、换用户名、换口令都拒绝; Basic 凭据仍可用(大小写不敏感);
 //   5. 回跳只接受站内路径(开放重定向防线); 失败只加长延迟, 全局预算封顶。
+//   6. 跨站 POST 不能登录/登出(Sec-Fetch-Site); 登出只清请求实际携带的会话 cookie。
 // 端到端(Caddy forward_auth、dsh 登录链路)由 tests/smoke.sh 在镜像里断言。
 // 用法: node tests/proxy-auth-unit.mts
 import assert from 'node:assert/strict'
@@ -195,12 +196,22 @@ try {
   assert.equal(wrongType.status, 400)
   const oversize = await call(form({ username: USER, password: 'x'.repeat(8 * 1024) }))
   assert.equal(oversize.status, 413)
+  const crossSiteLogin = await call({
+    ...form({ username: USER, password: PASSWORD }),
+    headers: { 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'cross-site' },
+  })
+  assert.equal(crossSiteLogin.status, 403, 'a cross-site login POST must be rejected')
+  assert.equal(crossSiteLogin.headers['set-cookie'], undefined, 'a rejected cross-site login must not set a cookie')
 
   // --- 登录: 成功 -----------------------------------------------------------
   const remembered = await call({
     ...form({ username: USER, password: PASSWORD, remember: '1' }),
     path: '/login?next=%2Fsession%2Fabc%3Ftab%3D1',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-proto': 'https' },
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded',
+      'sec-fetch-site': 'same-origin',
+      'x-forwarded-proto': 'https',
+    },
   })
   assert.equal(remembered.status, 303)
   assert.equal(remembered.headers['location'], '/session/abc?tab=1')
@@ -229,6 +240,8 @@ try {
   assert.equal(again.status, 303, 'a signed-in browser must skip the login page')
   const basicOk = await call({ path: '/verify', headers: { authorization: `Basic ${Buffer.from(`${USER}:${PASSWORD}`).toString('base64')}` } })
   assert.equal(basicOk.status, 204, 'curl -u must keep working')
+  const basicLower = await call({ path: '/verify', headers: { authorization: `basic ${Buffer.from(`${USER}:${PASSWORD}`).toString('base64')}` } })
+  assert.equal(basicLower.status, 204, 'the Basic scheme must be case-insensitive')
   const basicBad = await call({ path: '/verify', headers: { authorization: `Basic ${Buffer.from(`${USER}:nope`).toString('base64')}` } })
   assert.equal(basicBad.status, 401)
 
@@ -248,7 +261,17 @@ try {
 
   // --- 登出 -----------------------------------------------------------------
   assert.equal((await call({ path: '/logout' })).status, 405, 'logout must not be a GET')
-  const logout = await call({ method: 'POST', path: '/logout' })
+  const noCookieLogout = await call({ method: 'POST', path: '/logout' })
+  assert.equal(noCookieLogout.status, 303)
+  assert.equal(noCookieLogout.headers['set-cookie'], undefined, 'logout without a session cookie must not clear one')
+  const crossSiteLogout = await call({
+    method: 'POST',
+    path: '/logout',
+    headers: { cookie: cookiePair(session), 'sec-fetch-site': 'cross-site' },
+  })
+  assert.equal(crossSiteLogout.status, 403, 'a cross-site logout POST must be rejected')
+  assert.equal(crossSiteLogout.headers['set-cookie'], undefined)
+  const logout = await call({ method: 'POST', path: '/logout', headers: { cookie: cookiePair(session) } })
   assert.equal(logout.status, 303)
   assert.ok(setCookie(logout).includes('Max-Age=0'), 'logout must clear the cookie')
 
@@ -264,6 +287,11 @@ try {
   assert.ok(Date.now() - throttledAt >= 40, 'a throttled source must wait before the attempt is verified')
   const otherIp = await call({ ...form({ username: USER, password: PASSWORD }), headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-for': '198.51.100.3' } })
   assert.equal(otherIp.status, 303, 'delays must be per source, not global')
+  const forwardedList = await call({
+    ...form({ username: USER, password: 'wrong-from-list' }),
+    headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-for': '198.51.100.9, 203.0.113.77' },
+  })
+  assert.equal(forwardedList.status, 200)
 
   // --- 全局失败预算: 换来源也绕不过去, 窗口翻篇后恢复 -----------------------
   let exhausted = false
@@ -283,6 +311,8 @@ try {
 
   // 日志只记来源与结果, 不记口令或 cookie。
   assert.ok(logs.some((line) => line.includes('login failed from 203.0.113.7')))
+  assert.ok(logs.some((line) => line.includes('login failed from 203.0.113.77')), 'the nearest forwarded source must be used')
+  assert.ok(logs.every((line) => !line.includes('198.51.100.9')), 'earlier forwarded entries must not be treated as the source')
   assert.ok(logs.every((line) => !line.includes(PASSWORD) && !line.includes('dsh-proxy-session=')), 'logs must never carry credentials')
 
   console.log('[proxy-auth-unit] OK: login page + sessions + Basic + next validation + throttling')

@@ -73,7 +73,7 @@ sudo systemctl enable --now dsh.service
   DeepSeek 账号登录仍要求浏览器 origin 是 loopback(SSH 隧道),见 [docs/remote-access.md](docs/remote-access.md)。
 - 流与体积:SSE/WebSocket 无缓冲直通(已对 Caddy 2.6 验证),dsh 的 2 秒心跳保持完整。冷启动整页 **≈2 MiB(线上字节)**,
   其中合并后的 client-plugin bundle 约 1.9 MiB gzip,镜像原样使用上游已压缩的产物。索引 `no-store`,`/assets/*` 标 `immutable`。
-- 遥测:entrypoint 设置 `DSH_TELEMETRY_MODE=DISABLED`,OTel 反馈上报在你显式打开前不发送任何内容;上游的 DeepSeek
+- 遥测:entrypoint 设置 `DSH_TELEMETRY_MODE=DISABLED`,在你显式打开前不发送任何遥测上报;上游的 DeepSeek
   会话日志贡献者默认开启,会把会话日志后缀附加到 DeepSeek API 请求上,见 [docs/security.md](docs/security.md)。
 - 附加参数:通过容器 command 传 `["--port", "8080"]` 只改内部端口;`3081` 仍是对外端口。
 
@@ -86,7 +86,7 @@ sudo systemctl enable --now dsh.service
 | `DSH_PROXY_USER` / `DSH_PROXY_PASSWORD` | *(空)* | 对外代理的账号密码登录页(任何非回环部署都建议启用);成对设置或都不设;`/api/remote.mux` 例外,由 dsh 会话 cookie 认证 |
 | `DSH_PUBLIC_URL` | `http://127.0.0.1:3081/` | 浏览器实际访问的根 URL,用于 dsh/agent 上下文公告和登录 token URL;LAN/公网应设成真实外部地址。它不授予信任 |
 | `DSH_TRUSTED_HOST` | *(空;从 `DSH_PUBLIC_URL` 派生)* | 逗号分隔的额外 authority(host 或 host:port),同时进入 dsh 围栏与 Caddy Host 允许列表 |
-| `DSH_TELEMETRY_MODE` | `DISABLED` | OTel 反馈上报策略;`FEEDBACK_ONLY` 恢复上游默认(显式反馈时上传),`DISABLED` 让 OTel 路径留在本地。它**不**控制 DeepSeek 会话日志贡献者([security.md](docs/security.md)) |
+| `DSH_TELEMETRY_MODE` | `DISABLED` | 遥测策略:`DISABLED` 关闭反馈与产品分析上传,所有受支持版本都接受;更新的 dsh 版本还接受 `FEEDBACK_ONLY` 或逗号分隔的通道列表,例如 `FEEDBACK,PRODUCT`([security.md](docs/security.md))。它**不**控制 DeepSeek 会话日志贡献者 |
 
 其余全部使用内置默认值:dsh 数据在 `~/.dsh`,工作目录 `$HOME`,可写缓存在 `~/.cargo` / `~/.local/share`,镜像持有的工具在 `/usr/local/bin` 与 `/opt/rust`。dsh/agent 的临时文件默认在 `~/.dsh/tmp`(`TMPDIR`);`/tmp` 仍保持临时语义,只承载 launch token、Caddyfile 与 `dsh-web` PID。整个 `/home/dsh` 是持久化边界:把它作为单一卷挂载;镜像升级替换工具链,从不动数据。细节见 [docs/build.md](docs/build.md) 与 [docs/deployment.md](docs/deployment.md)。
 

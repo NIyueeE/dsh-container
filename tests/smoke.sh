@@ -847,6 +847,15 @@ wrong_code="$(curl -s -o /dev/null -D "$wrong_headers" -w '%{http_code}' -X POST
 if grep -qi '^set-cookie:' "$wrong_headers"; then
   die "a failed login set a session cookie"
 fi
+# 跨站表单不能替用户登录(login CSRF): Sec-Fetch-Site: cross-site 的 POST 被拒。
+csrf_headers="$auth_tmp/csrf_headers"
+csrf_code="$(curl -s -o /dev/null -D "$csrf_headers" -w '%{http_code}' -X POST \
+  -H 'Sec-Fetch-Site: cross-site' \
+  -d 'username=smoke&password=smoke-pass' http://127.0.0.1:3082/login)"
+[ "$csrf_code" = "403" ] || die "cross-site login POST returned $csrf_code, expected 403"
+if grep -qi '^set-cookie:' "$csrf_headers"; then
+  die "a cross-site login POST set a session cookie"
+fi
 
 # 3. 正确口令: 会话 cookie 的属性、"保持登录"、站内回跳。
 login_ok_headers="$auth_tmp/login_ok_headers"
@@ -954,6 +963,15 @@ logout_code="$(curl -s -o /dev/null -D "$logout_headers" -b "$auth_cookie_jar" -
 grep -qi '^set-cookie:.*Max-Age=0' "$logout_headers" || die "logout did not clear the session cookie"
 after_logout="$(curl -s -o /dev/null -w '%{http_code}' -b "$auth_cookie_jar" -H 'Accept: text/html' http://127.0.0.1:3082/)"
 [ "$after_logout" = "302" ] || die "after logout the browser was not redirected to /login ($after_logout)"
+# 没带代理会话 cookie 的 POST /logout 什么也不清: 跨站表单被 SameSite=Lax 扣下
+# cookie 后, 不能靠响应里的 Set-Cookie 替浏览器登出。
+nocookie_logout_headers="$auth_tmp/nocookie_logout_headers"
+nocookie_logout="$(curl -s -o /dev/null -D "$nocookie_logout_headers" -w '%{http_code}' \
+  -X POST http://127.0.0.1:3082/logout)"
+[ "$nocookie_logout" = "303" ] || die "cookie-less POST /logout returned $nocookie_logout, expected 303"
+if grep -qi '^set-cookie:' "$nocookie_logout_headers"; then
+  die "cookie-less POST /logout cleared a cookie it was not given"
+fi
 
 # 6a. 先用一个独立会话登录: 下面的 fail-closed 组要验证"重启后旧会话仍有效",
 #      而 5c 的登出已经清掉了 auth_cookie_jar, 不能拿它当证据。

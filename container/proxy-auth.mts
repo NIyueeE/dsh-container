@@ -24,6 +24,8 @@
 //   - 口令派生并发有上限; 失败按来源 IP 逐次加长延迟(不硬锁定, 避免把同出口的
 //     合法用户一起锁在门外), 并受全局失败预算约束, 防在线爆破与 CPU 耗尽;
 //   - 登录后回跳只接受站内路径, 防开放重定向;
+//   - 跨站 POST(Sec-Fetch-Site 非 same-origin)不能登录或登出; 登出只清浏览器
+//     实际带来的会话 cookie(跨站表单被 SameSite=Lax 扣下 cookie 时清不掉会话);
 //   - 页面内联 HTML/CSS/SVG, 无 JS、无外部资源, 带 CSP 与 no-store。
 import { createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -258,7 +260,11 @@ function createSourceDelays(now: () => number, tuning: SourceDelayTuning): Sourc
       return Math.min(tuning.baseMs * 2 ** (entry.fails - 1), tuning.maxMs)
     },
     fail(ip) {
-      entries.set(ip, { fails: (entries.get(ip)?.fails ?? 0) + 1, at: now() })
+      const previous = entries.get(ip)
+      const fails = previous === undefined || now() - previous.at > tuning.resetAfterMs
+        ? 1
+        : previous.fails + 1
+      entries.set(ip, { fails, at: now() })
       evict()
     },
     clear(ip) {
@@ -315,13 +321,20 @@ function headerValue(headers: IncomingHttpHeaders, name: string): string | undef
 
 /**
  * 从请求头取来源 IP; socket 只允许 Caddy 连接, 所以这里信任它转发过来的头。
- * 限速按"声称的来源"计, 是减速带而不是安全边界(攻击者本来就能换 IP)。
+ * 当前 Caddyfile 不信任客户端传入的 X-Forwarded-For, Caddy 会用实际来源覆盖它;
+ * 若将来经过可信代理链, 最后一个元素是最近一跳。限速按这里取到的来源计,
+ * 是减速带而不是安全边界(攻击者本来就能换 IP)。
  * @param headers - Node 请求头。
  * @returns IP 字符串, 都没有时 `unknown`。
  */
 function clientIp(headers: IncomingHttpHeaders): string {
-  const forwarded = headerValue(headers, 'x-forwarded-for')?.split(',')[0]?.trim() ?? ''
-  return forwarded !== '' ? forwarded : headerValue(headers, 'x-real-ip')?.trim() ?? 'unknown'
+  const forwarded = (headerValue(headers, 'x-forwarded-for') ?? '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part !== '')
+  const nearest = forwarded.length > 0 ? forwarded[forwarded.length - 1] : undefined
+  if (nearest !== undefined) return nearest
+  return headerValue(headers, 'x-real-ip')?.trim() ?? 'unknown'
 }
 
 /**
@@ -679,6 +692,27 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     res.end('unauthorized\n')
   }
 
+  /**
+   * 403: 拒绝跨站状态变更(浏览器表单带 Sec-Fetch-Site; script/curl 不带)。
+   * @param res - Node 响应。
+   */
+  const forbidden = (res: ServerResponse): void => {
+    res.writeHead(403, { ...securityHeaders, 'content-type': 'text/plain; charset=utf-8' })
+    res.end('forbidden\n')
+  }
+
+  /**
+   * 状态变更 POST 是否来自同源页面(或非浏览器客户端)。
+   * 登录页表单是 form-action 'self', 浏览器提交时 Sec-Fetch-Site 为 same-origin;
+   * 缺失该头(旧浏览器、curl、脚本)时按无浏览器 CSRF 上下文放行。
+   * @param headers - Node 请求头。
+   * @returns 是否允许。
+   */
+  const sameOriginOrNoBrowser = (headers: IncomingHttpHeaders): boolean => {
+    const site = headerValue(headers, 'sec-fetch-site')?.trim().toLowerCase()
+    return site === undefined || site === '' || site === 'same-origin'
+  }
+
   const handleLoginGet = (req: IncomingMessage, res: ServerResponse): void => {
     if (signedIn(req)) {
       redirect(res, nextOf(req))
@@ -751,8 +785,9 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
       return
     }
     const authorization = headerValue(req.headers, 'authorization')
-    if (authorization !== undefined && authorization.startsWith('Basic ')) {
-      const decoded = Buffer.from(authorization.slice('Basic '.length).trim(), 'base64').toString('utf8')
+    const basic = authorization === undefined ? null : /^basic[ \t]+(.+)$/i.exec(authorization.trim())
+    if (basic !== null) {
+      const decoded = Buffer.from((basic[1] ?? '').trim(), 'base64').toString('utf8')
       const separator = decoded.indexOf(':')
       if (separator < 0) {
         unauthorized(res)
@@ -810,6 +845,10 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
           return
         }
         if (req.method === 'POST') {
+          if (!sameOriginOrNoBrowser(req.headers)) {
+            forbidden(res)
+            return
+          }
           await handleLoginPost(req, res)
           return
         }
@@ -828,7 +867,16 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
           res.end()
           return
         }
-        redirect(res, '/login', { 'set-cookie': sessionCookie('', 0, isSecure(req.headers)) })
+        if (!sameOriginOrNoBrowser(req.headers)) {
+          forbidden(res)
+          return
+        }
+        // 只清浏览器实际带来的会话 cookie: 跨站 POST 被 SameSite=Lax 扣下 cookie 时
+        // 这里没有可清的东西, 不能替别人的会话落 Set-Cookie。
+        const clear = cookieValue(req.headers, COOKIE_NAME) === undefined
+          ? {}
+          : { 'set-cookie': sessionCookie('', 0, isSecure(req.headers)) }
+        redirect(res, '/login', clear)
         return
       }
       res.writeHead(404, securityHeaders)

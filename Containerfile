@@ -443,7 +443,8 @@ EXPOSE 3081
 # Caddy 在 0.0.0.0:3081 保留 Host/Origin 原样转发到 dsh 的 127.0.0.1:$DSH_WEB_PORT;
 # healthcheck 同时要求 dsh 和代理返回预期的未登录状态(dsh 401; Caddy 302,
 # 配置访问控制时 401), 而不是只看 TCP 可连接; 启用访问控制时还要求代理鉴权
-# 服务的 unix socket 活着。内部端口由脚本从 pid1 环境的 DSH_WEB_PORT 读取
+# 服务在 unix socket 上回 200、Caddy 的 /login 登录页回 200。内部端口由脚本从
+# pid1 环境的 DSH_WEB_PORT 读取
 # (entrypoint 解析 --port 后写入), 兜底 3080。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD /usr/local/bin/healthcheck

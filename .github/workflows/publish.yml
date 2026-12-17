@@ -62,8 +62,8 @@ jobs:
           set -euo pipefail
           image="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
           version="${NEW_TAG#dsh-v}"
-          [[ "$NEW_TAG" =~ ^dsh-v[0-9]+\.[0-9]+\.[0-9]+ ]] \
-            || { echo "unsupported tag: '$NEW_TAG' (expected dsh-vX.Y.Z...)" >&2; exit 1; }
+          [[ "$NEW_TAG" =~ ^dsh-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
+            || { echo "unsupported tag: '$NEW_TAG' (expected dsh-vX.Y.Z[-prerelease])" >&2; exit 1; }
 
           # 记录 tag 当前指向的 commit(注解 tag 需解引用)。
           # 不做"发布过就跳过"的短路: Release 挂在 tag 名下, 无法区分"同一 commit

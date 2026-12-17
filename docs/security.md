@@ -73,8 +73,11 @@ persistent cookie, or a browser-session cookie signed for 12 hours.
 - Failed logins are slowed per source (250 ms, doubling up to 5 s) and counted against a global
   budget of 60 failures per minute; past that every sign-in attempt answers `429` until the window
   rolls over (at most a minute), even with the right password. Nothing is locked out permanently,
-  and the per-source delay tops out at 5 s. A sustained flood of wrong passwords can make the login
-  page briefly unavailable, which is the price of bounding the guess rate.
+  and the per-source delay tops out at 5 s. The source is the client address Caddy observes (it
+  replaces any client-supplied `X-Forwarded-For`); through a published container port or an outer
+  reverse proxy that is usually a gateway/proxy address shared by all users, so the global budget
+  is the meaningful limit there. A sustained flood of wrong passwords can make the login page
+  briefly unavailable, which is the price of bounding the guess rate.
 - The post-login redirect accepts only a path on this origin; anything else lands on `/`.
 - Scripts and API clients can still send `Authorization: Basic` on every request; verified results
   are cached in memory for a minute.
@@ -82,11 +85,15 @@ persistent cookie, or a browser-session cookie signed for 12 hours.
   auth check: there is no open fallback. (`/api/remote.mux` still reaches dsh, which answers `401`
   without its own session cookie; a Host outside the allowlist still gets `403`.) `dsh-web`
   restarts the process, and the container HEALTHCHECK fails while it stays down.
-- Sign out by sending `POST /logout` (a plain GET is refused, so a link or image on another site
-  cannot sign you out); it clears the cookie and redirects to `/login`.
+- Sign out by sending `POST /logout` while your browser sends the proxy session cookie (a plain
+  GET is refused). It clears that cookie and redirects to `/login`. A request that did not carry a
+  cookie clears nothing, and cross-site POSTs (a different `Sec-Fetch-Site`) are refused for both
+  `/login` and `/logout`, so a form on another site can neither sign you in nor sign you out.
 - The credentials never reach the Caddyfile or any argv. Both processes inherit the container
   environment, but Caddy only ever talks to the auth service over the unix socket.
 - `DSH_PROXY_USER` may only contain `[A-Za-z0-9_.@-]`; the supervisor refuses to start otherwise.
+  A `DSH_PROXY_PASSWORD` shorter than 20 characters logs a startup warning; its entropy is the
+  first line of defense against online guessing.
 
 `DSH_PUBLIC_URL` is advertisement only: it sets the printed/agent-visible URL and the initial
 launch-token URL, and it grants no trust. The browser-visible authority must still be named by
@@ -123,17 +130,20 @@ Consequences:
 
 ## Telemetry is off by default
 
-dsh ships an OTel-based feedback uploader. With the upstream default
-(`DSH_TELEMETRY_MODE=FEEDBACK_ONLY`), clicking 👍/👎 on a message exports the complete canonical
-session prefix up to that feedback (message text, tool arguments and results, workspace paths
-included) to `https://dsh-otel-collector.deepseeksvc.com/v1/logs`, regardless of the model
-provider.
+dsh ships OTel-based uploaders. Upstream's defaults enable them: clicking 👍/👎 on a message exports
+the complete canonical session prefix up to that feedback (message text, tool arguments and
+results, workspace paths included) to `https://dsh-otel-collector.deepseeksvc.com/v1/logs`,
+regardless of the model provider (current releases default to `FEEDBACK_ONLY`; newer releases also
+upload product-analytics events under a `FEEDBACK,PRODUCT` default).
 
 This image defaults to `DSH_TELEMETRY_MODE=DISABLED` (set by the entrypoint): nothing leaves the
-container through the OTel paths, and clicking feedback records it in the session log while printing
-a one-line "not uploaded through OpenTelemetry" warning. To opt back in, pass
-`DSH_TELEMETRY_MODE=FEEDBACK_ONLY` (or point `DSH_TELEMETRY_OTLP_URL` at your own collector); a
-non-empty `DSH_TELEMETRY_DISABLED` disables the row entirely (`FULL` is rejected upstream).
+container through these upload paths, and clicking feedback records it in the session log while
+printing a one-line "not uploaded through OpenTelemetry" warning. To opt back in, pass the upstream
+mode you want: `FEEDBACK_ONLY` on releases that only know that value, or a comma-separated channel
+list such as `FEEDBACK,PRODUCT` on newer releases; `DSH_TELEMETRY_OTLP_URL` can point at your own
+collector. A non-empty `DSH_TELEMETRY_DISABLED` is an independent hard-disable (both channels on
+newer releases); unsupported `DSH_TELEMETRY_MODE` values such as `FULL` are rejected (newer
+releases warn and disable telemetry instead).
 
 This switch does not cover the DeepSeek session-log contributor. Upstream ships
 `session-log-deepseek` mounted with `enabled: true`, independently of `DSH_TELEMETRY_MODE`. When you

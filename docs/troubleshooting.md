@@ -33,13 +33,17 @@ Either the global budget of 60 failed sign-ins per minute is used up, or four si
 checked at once (the derivation concurrency cap). Both answer `429`; the budget case clears when
 the one-minute window rolls over (the right password is refused until then, too), and the
 concurrency case clears as soon as a check finishes. Per-source delay tops out at 5 s and never
-locks anyone out permanently. The container log records every failed attempt with its source
+locks anyone out permanently; the source is the address Caddy sees, so through a published
+container port or an outer reverse proxy users often share a gateway/proxy address and the global
+budget is the meaningful limit. The container log records every failed attempt with its source
 address.
 
 **Signing out, and allowed usernames**
-Sign out by sending `POST /logout` (a GET is refused with `405`, so a link or image on another site
-cannot sign you out); it clears `dsh-proxy-session` and redirects to `/login`. `DSH_PROXY_USER` may
-only contain `[A-Za-z0-9_.@-]`; the supervisor refuses to start otherwise.
+Sign out by sending `POST /logout` while the request carries the `dsh-proxy-session` cookie (a GET
+is refused with `405`); it clears the cookie and redirects to `/login`. A request without that
+cookie clears nothing, and cross-site POSTs are refused with `403` for both `/login` and
+`/logout`. `DSH_PROXY_USER` may only contain `[A-Za-z0-9_.@-]`; the supervisor refuses to start
+otherwise. A password shorter than 20 characters logs a startup warning.
 
 **Browser shows "dsh web authentication required"**
 The first visit without a `dsh-auth-*` cookie should redirect to `/?token=...`. If you see the 401

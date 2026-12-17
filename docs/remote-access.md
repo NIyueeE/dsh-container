@@ -36,7 +36,7 @@ do not reliably attach credentials to WebSocket upgrades.
 
 The settings-document affordance is gated on the page authority: a loopback page (an SSH tunnel)
 creates its controller, and the plugin reports `hasDocument: false` so the button never renders;
-remote authorities do not create it. The plugin also serves the extracted images.
+remote authorities do not create it.
 
 The settings-document button is hidden. "Open config file" (Settings) has no headless fallback
 upstream and would spawn `xdg-open` into nothing in a container. The plugin makes

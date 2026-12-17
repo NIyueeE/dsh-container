@@ -106,11 +106,17 @@ WEB_PORT="$web_port_num"
 
 # 容器/调用方的附加参数(透传给 dsh web)。注意: 函数内的 "$@" 是函数自己的
 # 参数而非脚本的, 必须先捕获到数组, 否则 --port 等透传参数会静默丢失。
+# --no-open 按元素精确判断: 参数值里出现同名子串不算已经传入。
 WEB_ARGS=()
-case " $* " in
-  *" --no-open "*) WEB_ARGS=("$@") ;;
-  *) WEB_ARGS=("$@" "--no-open") ;;
-esac
+no_open_arg=0
+for a in "$@"; do
+  if [ "$a" = "--no-open" ]; then no_open_arg=1; fi
+done
+if [ "$no_open_arg" = 1 ]; then
+  WEB_ARGS=("$@")
+else
+  WEB_ARGS=("$@" "--no-open")
+fi
 
 # 外部公告地址: 只影响 dsh 打印/公告的 URL 与 agent 运行时上下文, 不授予信任。
 # 远程部署(公网/LAN)应设成浏览器实际打开的根 URL; 默认值对应示例的宿主 3081。
@@ -187,6 +193,9 @@ if [[ $public_authority =~ ^(\[[0-9A-Fa-f:]+\])(:[0-9]+)?$ ]]; then
   public_authority="${BASH_REMATCH[1]}"
 elif [[ $public_authority =~ ^([A-Za-z0-9._-]+)(:[0-9]+)?$ ]]; then
   public_authority="${BASH_REMATCH[1]}"
+else
+  echo "[dsh-web] invalid DSH_PUBLIC_URL: '$DSH_PUBLIC_URL' (cannot derive a host authority)" >&2
+  exit 1
 fi
 add_trusted_host "$public_authority" || exit 1
 
@@ -317,6 +326,9 @@ validate_proxy_credentials() {
   case "$DSH_PROXY_USER" in
     *[!A-Za-z0-9_.@-]*) echo "[dsh-web] invalid DSH_PROXY_USER: '$DSH_PROXY_USER'" >&2; return 1 ;;
   esac
+  if [ "${#DSH_PROXY_PASSWORD}" -lt 20 ]; then
+    echo "[dsh-web] WARNING: DSH_PROXY_PASSWORD is shorter than 20 characters; use a long random password for any non-loopback exposure (docs/security.md)" >&2
+  fi
   auth_enabled=1
 }
 
@@ -541,8 +553,21 @@ reload_caddy() {
 }
 
 # --- 栈引导: 凭据校验 → 鉴权服务 → dsh web → launch token → Caddy ------------
+# 运行期目录只归当前用户所有、是真实目录且不可被其他 uid 读取/替换; 失败就
+# fail closed(否则 Caddyfile/launch token 会落在别人控制的路径上)。
+if [ -L "$RUNTIME_DIR" ] || { [ -e "$RUNTIME_DIR" ] && [ ! -d "$RUNTIME_DIR" ]; }; then
+  echo "[dsh-web] $RUNTIME_DIR must be a real directory (not a symlink or file)" >&2
+  exit 1
+fi
 mkdir -p "$RUNTIME_DIR"
-chmod 700 "$RUNTIME_DIR" 2>/dev/null || true
+if [ "$(stat -c %u "$RUNTIME_DIR" 2>/dev/null || true)" != "$(id -u)" ]; then
+  echo "[dsh-web] $RUNTIME_DIR is not owned by uid $(id -u); refusing to use it" >&2
+  exit 1
+fi
+if ! chmod 700 "$RUNTIME_DIR"; then
+  echo "[dsh-web] cannot restrict $RUNTIME_DIR to 0700" >&2
+  exit 1
+fi
 if ! validate_proxy_credentials; then
   exit 1
 fi

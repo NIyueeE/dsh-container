@@ -75,7 +75,7 @@ and fails unless every remaining tag and child manifest resolves (`validate-stat
 
 ### Hard constraints from upstream dsh (do not fight these)
 
-- **Upstream dsh (tags and main) rejects `--host 0.0.0.0`** (intentional safety design): dsh always
+- **Upstream dsh (tags and `master`) rejects `--host 0.0.0.0`** (intentional safety design): dsh always
   listens on `127.0.0.1` here, and the Caddy proxy is the exposure mechanism.
 - **The `/api` browser-trust fence checks headers only** (`Host`/`Origin`/`sec-fetch-site`), never the TCP
   source address: Caddy **preserves** the browser `Host`/`Origin` and rejects any Host not named through
@@ -203,5 +203,6 @@ tag; see [docs/releasing.md](docs/releasing.md).
    the three form fields and a CSP, a wrong password sets no cookie, a correct one sets an `HttpOnly;
    SameSite=Lax; Path=/` cookie, no response carries `WWW-Authenticate`, an off-site `next` lands on `/`, `curl -u`
    still works, and killing the auth process makes every request that goes through the auth check **502** until the
-   supervisor restarts it (`/api/remote.mux` keeps its own dsh session check).
+   supervisor restarts it (`/api/remote.mux` keeps its own dsh session check); cross-site `POST /login` and
+   `/logout` are refused (`403`), and a cookie-less `POST /logout` clears nothing.
 8. Full gate: `just test IMAGE TAG [PLATFORM]` wraps `tests/smoke.sh` (needs the image's build tag and platform).

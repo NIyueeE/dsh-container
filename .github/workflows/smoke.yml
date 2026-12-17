@@ -86,8 +86,13 @@ jobs:
         env:
           IMAGE_AMD64: ${{ inputs.image_amd64 }}
           IMAGE_ARM64: ${{ inputs.image_arm64 }}
+          DSH_TAG: ${{ inputs.dsh_tag }}
         run: |
           set -euo pipefail
+          if ! [[ "$DSH_TAG" =~ ^dsh-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "dsh_tag must be a concrete upstream tag like dsh-v0.3.0 (got '$DSH_TAG')" >&2
+            exit 1
+          fi
           if { [ -n "$IMAGE_AMD64" ] && [ -z "$IMAGE_ARM64" ]; } \
               || { [ -z "$IMAGE_AMD64" ] && [ -n "$IMAGE_ARM64" ]; }; then
             echo "image_amd64 and image_arm64 must be provided together (single-arch smoke is not supported)" >&2
@@ -209,7 +214,7 @@ jobs:
           EXPECT_VERSION: ${{ inputs.expect_version }}
           PLATFORM: linux/${{ matrix.arch }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           args=(--expect-dsh-tag "$EXPECT_TAG" --expect-platform "$PLATFORM"
                 --diagnostic-dir "$RUNNER_TEMP/smoke-diag")
           if [ -n "$EXPECT_VERSION" ]; then
