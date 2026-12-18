@@ -375,9 +375,22 @@ asset_path="$(printf '%s' "$index_html" | grep -o 'assets/[A-Za-z0-9._-]\+\.js' 
 [ -n "$asset_path" ] || die "served index references no hashed /assets JS entry"
 asset_status="$(curl -sS -b "$cookie_jar" -o /dev/null -w '%{http_code}' "http://127.0.0.1:3081/$asset_path")"
 [ "$asset_status" = "200" ] || die "GET /$asset_path returned $asset_status, expected 200"
-curl -sS -b "$cookie_jar" -o /dev/null -D - "http://127.0.0.1:3081/$asset_path" \
-  | grep -qi 'cache-control: public, max-age=31536000, immutable' \
+asset_headers="$(curl -sS -b "$cookie_jar" -o /dev/null -D - "http://127.0.0.1:3081/$asset_path" | tr -d '\r')"
+printf '%s\n' "$asset_headers" | grep -qi '^cache-control: public, max-age=31536000, immutable$' \
   || die "GET /$asset_path lacks the immutable Cache-Control header (hashed asset caching not applied)"
+[ "$(printf '%s\n' "$asset_headers" | grep -ci '^cache-control:')" = "1" ] \
+  || die "GET /$asset_path has multiple Cache-Control headers (upstream no-cache would defeat immutable caching)"
+# 压缩由 Caddy 统一做: 主反代先删除 Accept-Encoding 让 dsh 返回 identity, 再按
+# 浏览器协商输出 zstd 或 gzip。zstd 只可能来自 Caddy(dsh 只支持 gzip), 因此这条
+# 同时验证了 header_up -Accept-Encoding 与 encode 两边都在。
+curl -sS -b "$cookie_jar" -o /dev/null -D - -H 'Accept-Encoding: zstd' \
+  "http://127.0.0.1:3081/$asset_path" \
+  | grep -qi '^content-encoding: zstd' \
+  || die "GET /$asset_path with Accept-Encoding: zstd is not zstd-compressed by Caddy"
+curl -sS -b "$cookie_jar" -o /dev/null -D - -H 'Accept-Encoding: gzip' \
+  "http://127.0.0.1:3081/$asset_path" \
+  | grep -qi '^content-encoding: gzip' \
+  || die "GET /$asset_path with Accept-Encoding: gzip is not gzip-compressed by Caddy"
 
 section "health"
 # HEALTHCHECK 本身也要能被 Docker 判为 healthy。
@@ -588,13 +601,18 @@ section "runtime.identity"
 
 section "supervisor.files"
 # supervisor 安全细节: launch token/Caddyfile 仅运行时用户可读;
-# 未启用访问控制的 Caddyfile 不含 header_up(不注入 cookie, 也不改写 Host/Origin),
-# 但必须有登录重定向。
+# 未启用访问控制的 Caddyfile 只允许 header_up -Accept-Encoding(两个反代块删除
+# 请求头让 Caddy 负责压缩), 不注入 cookie, 也不改写 Host/Origin; 必须有登录重定向。
 "$DOCKER" exec "$cid" sh -c \
   '[ "$(stat -c %a /tmp/dsh-caddy/launch-token)" = "600" ] && [ "$(stat -c %a /tmp/dsh-caddy/Caddyfile)" = "600" ]' \
   || die "launch-token/Caddyfile permissions are not 0600"
-"$DOCKER" exec "$cid" sh -c '! grep -q "header_up" /tmp/dsh-caddy/Caddyfile' \
-  || die "Caddyfile still rewrites/injects upstream headers (header_up present)"
+"$DOCKER" exec "$cid" sh -c '
+  f=/tmp/dsh-caddy/Caddyfile
+  [ "$(grep -c header_up "$f")" = "2" ] &&
+  [ "$(grep "header_up " "$f" | grep -vc "header_up -Accept-Encoding")" = "0" ] &&
+  ! grep -qE "header_up[[:space:]]+[-]?(Host|Cookie|Origin)([[:space:]]|$)" "$f"
+' \
+  || die "Caddyfile rewrites/injects upstream headers, or lacks the compression-only header_up -Accept-Encoding"
 "$DOCKER" exec "$cid" sh -c 'grep -q "redir @needsLogin" /tmp/dsh-caddy/Caddyfile' \
   || die "Caddyfile lacks the launch-token login redirect"
 # launch token 由容器适配插件在 dsh 进程内写出。插件走 ctx.logger, 但本 profile
@@ -678,7 +696,8 @@ section "sandbox.landlock"
 
 section "client.assets"
 # 客户端产物: 上游自己压缩 bundle, 并把客户端图片 emit 成 lib/assets 文件(由
-# /plugins/<包名>/assets/... 提供), 镜像不再抽图或二次压缩。这里守住两条:
+# /plugins/<包名>/assets/... 提供), 镜像不再抽图或构建期改字节(运行期传输压缩由
+# Caddy 做, 见 static.assets)。这里守住两条:
 # 合并包里不得出现 >=100 KiB 的内联 base64 图, 且 settings-account 所在的初始
 # combo 线上体积不得显著增长。合并包 URL 从服务端渲染的索引里取。
 combo_url="$(grep -oE "plugins/\?\?[^\"' ]*" <<<"$index_html" | grep -m1 'dsh-client-ui-settings-account' || true)"  # ok: probe-asserted-below
@@ -707,11 +726,12 @@ if grep -oE 'base64,[A-Za-z0-9+/=]+' "$combo_body" \
   | awk 'length($0) >= 136536 { hit = 1 } END { exit hit ? 0 : 1 }'; then
   die "served client bundle inlines a large base64 image (did upstream re-inline a client asset?)"
 fi
-# 体积断言: 0.3.0 实测该 combo 约 1.9 MiB 线上字节(上游已压缩产物), 上限 3 MiB
-# 留约 1.6 倍余量。上游显著增长或压缩被关掉时会在这里失败 —— 那正是需要重新
-# 测量的信号。
+# 体积断言: 0.3.0-rc.4 实测该 combo 约 1.9 MiB(gzip)/1.7 MiB(zstd) 线上字节
+# (Caddy 压缩上游原始产物), 上限 3 MiB 留余量。上游显著增长或压缩被关掉(退回
+# identity 约 4 MB+ 或 gzip 体积明显变大)时会在这里失败 —— 那正是需要重新测量
+# 的信号。
 [ "$combo_bytes" -lt 3145728 ] \
-  || die "combined client bundle is ${combo_bytes} bytes gzipped; expected < 3 MiB (re-measure if upstream grew)"
+  || die "combined client bundle is ${combo_bytes} bytes compressed; expected < 3 MiB (re-measure if upstream grew)"
 rm -f "$combo_body"
 
 section "restart.supervisor"
@@ -926,11 +946,13 @@ auth_evil_login="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: evil.test' 
   ! grep -qF "\$2a\$" "$f" && ! grep -qF "\$2b\$" "$f" && ! grep -qF "\$2y\$" "$f" &&
   ! grep -qF "smoke-pass" "$f"
 ' || die "the access-control Caddyfile does not use forward_auth, or still carries basicauth/bcrypt/the password"
-# Caddy 只补 X-Forwarded-Proto(外层 TLS 终结时用它决定 cookie 的 Secure); 不改写
+# Caddy 只补 X-Forwarded-Proto(外层 TLS 终结时用它决定 cookie 的 Secure)和
+# 两个主反代的 header_up -Accept-Encoding(压缩统一由 Caddy 做); 不改写
 # Host/Cookie —— 那会破坏 Host 围栏与 dsh 自己的会话。
 "$DOCKER" exec "$auth_cid" sh -c '
   f=/tmp/dsh-caddy/Caddyfile
-  [ "$(grep -c header_up "$f")" = "2" ] && ! grep -qE "header_up[[:space:]]+(Host|Cookie)" "$f"
+  [ "$(grep -c header_up "$f")" = "4" ] &&
+  [ "$(grep "header_up " "$f" | grep -vE "header_up[[:space:]]+(X-Forwarded-Proto|-Accept-Encoding)([[:space:]]|$)" | wc -l)" = "0" ]
 ' || die "the access-control Caddyfile rewrites Host/Cookie, or has unexpected header_up lines"
 
 # 5. WebSocket: 浏览器不保证给升级请求带代理凭据, 所以 Caddy 对 WS 路径不做代理

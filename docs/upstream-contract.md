@@ -85,10 +85,13 @@ Notes:
    only remaining `isLoopback` consumer is the settings-document controller, which
    `hasDocument: false` already hides. Upstream's own insecure-context `randomUuid()` is used
    as-is; no polyfill is injected.
-4. The served client bundles are upstream's compressed output and contain no inline image ≥ 100 KiB:
-   the account-onboarding illustrations are real files under `packages/*/*/lib/assets/`, served from
-   `/plugins/<package>/assets/<content-hash>` with `immutable` caching, and the delivered
-   `.dsh-build` record matches the delivered artifacts (the image has no post-processing step).
+4. The served client bundles are upstream's build output, unmodified, and contain no inline image
+   ≥ 100 KiB: the account-onboarding illustrations are real files under
+   `packages/*/*/lib/assets/`, served from `/plugins/<package>/assets/<content-hash>` with
+   `immutable` caching, and the delivered `.dsh-build` record matches the delivered artifacts
+   (the image has no post-processing step). Transport compression is the container proxy's job:
+   the Caddyfile removes `Accept-Encoding` from the upstream request and compresses the identity
+   response with zstd/gzip, never rewriting the bundle bytes.
 5. `settings/describe` reports `hasDocument: false` (the plugin wraps the controller's
    `describe`), so the browser never renders the "Open settings document" button;
    `/download/settings.yaml` is served by nothing; the path falls through to the SPA fallback

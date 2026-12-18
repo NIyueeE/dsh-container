@@ -121,6 +121,32 @@ This sends `SIGTERM` to the current `dsh web` process; the supervisor starts it 
 container command arguments. Use it after manually changing dsh config/files that need a reload,
 without bouncing Caddy or the whole container.
 
+### 4.2 Keeping the UI responsive
+
+The container proxy is not the source of UI stutter: measured main-thread blocks (≈0.8 s cold
+boot, ≈0.33 s warm reload, ≈0.6–0.9 s opening a session with a 500-message loaded history) come
+from upstream dsh client rendering — 0.3.0-rc.4 ships 95 client plugins (≈10.9 MiB of JavaScript)
+— and are the same on loopback and through a public reverse proxy. The proxy affects transfer
+time only: Caddy negotiates zstd/gzip upstream of the browser (`Accept-Encoding` is removed from
+the request it sends to dsh) and immutable assets are cached by the browser. Diagnosis and measured
+baselines are in [troubleshooting.md](troubleshooting.md) and
+[development.md](development.md#measuring-frontend-performance).
+
+Practical maintenance:
+
+- After an image upgrade, do one hard refresh if the UI looks stale; the index is `no-store` and
+  plugin asset URLs carry a revision, so a normal refresh picks up the new build.
+- For long-running sessions, set **Settings → Work details → Compact** (measured to reduce the
+  session-open main-thread block on a heavy session from ~0.9 s to ~0.56 s).
+- Session logs grow under `~/.dsh/sessions` (zstd-compressed); large histories cost both disk and
+  client render time. Archive or delete old sessions from the UI and start fresh sessions
+  periodically. Inspect data with `du -sh ~/.dsh/sessions ~/.dsh/storages` and
+  `find ~/.dsh/sessions -name 'session.v4.jsonl.zstd' -printf '%s %p\n' | sort -nr | head`; never
+  delete session files while dsh is running (stop the container and back up first).
+- `~/.dsh/tmp` is persisted scratch space (`TMPDIR`); clear it with `rm -rf ~/.dsh/tmp/*` while
+  dsh is stopped if it grows. Do not patch upstream client bundles to chase UI cost; profile and
+  report upstream instead.
+
 ## 5. Offline use
 
 The running image does not contact the npm registry, and there is no boot-time dsh update to

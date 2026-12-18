@@ -10,8 +10,11 @@ without an auth layer that flag would expose remote code execution to the networ
 exposes the UI through a Caddy reverse proxy (`0.0.0.0:3081` → `127.0.0.1:3080`), and the
 orchestration examples publish the proxy on host loopback (`127.0.0.1:3081`). LAN or public exposure
 is an explicit step: change the publish line, or put a host-side proxy in front. The proxy passes
-SSE/WebSocket streams through unbuffered and restarts itself if it crashes (the container
-HEALTHCHECK marks it unhealthy while the proxy stays down; dsh's own webserver gzips the UI assets).
+SSE/WebSocket streams through unbuffered, negotiates zstd/gzip compression itself (it removes
+`Accept-Encoding` from the upstream request so dsh returns identity bytes; apart from the auth
+branch's `X-Forwarded-Proto` preservation this is the only `header_up` in the generated Caddyfile),
+and restarts itself if it crashes (the container HEALTHCHECK marks it unhealthy while the proxy
+stays down).
 
 ### The proxy preserves dsh's security fence
 

@@ -108,6 +108,31 @@ injected). With `DSH_PROXY_USER`/`DSH_PROXY_PASSWORD` set on that instance, also
 page renders in the browser's light or dark scheme, a wrong password shows the error line, and a
 correct one lands back on the address that was requested.
 
+## Measuring frontend performance
+
+Measure the proxy and the browser separately before changing either layer. The proxy path is
+checked with `curl` and a raw WebSocket: the upgrade must answer `101` and dsh's ping must arrive
+every 2 s; `Accept-Encoding: zstd` and `Accept-Encoding: gzip` on a static asset must produce the
+matching `Content-Encoding` (the generated Caddyfile strips `Accept-Encoding` upstream and
+compresses itself; apart from the auth branch's `X-Forwarded-Proto` this is the only `header_up`
+allowed there).
+
+For the client, use the Playwright Chromium from the plugin-check section above (`PLAYWRIGHT_BROWSERS_PATH=/tmp/ms-playwright`).
+Log in, install a `PerformanceObserver({ type: 'longtask', buffered: true })` via
+`context.addInitScript`, and optionally record a CPU profile with CDP `Profiler.start` / `stop`
+around navigation or a click. Measure cold load (fresh context), warm reload (same context), and
+opening a session from the sidebar. On 0.3.0-rc.4 with a 20-core host the same numbers appear on
+loopback and through nginx: ≈0.84 s cold-boot long task, ≈0.33 s warm reload, ≈0.6–0.9 s when
+opening a session with a loaded 500-message history; the streaming tail can add ~100 ms tasks.
+These are all client-side upstream rendering, not Caddy/auth/nginx.
+
+Do not treat those numbers as fixed: upstream adds client plugins between tags. Re-measure when
+`docs/troubleshooting.md` or `README.md` numbers are updated, and do not post-process upstream
+bundle bytes to make the profile look better. The measured baseline and practical mitigations
+(compact work details, session hygiene) live in
+[troubleshooting.md](troubleshooting.md#the-ui-sometimes-stutters-or-freezes); the smoke gate
+asserts the proxy half (zstd/gzip negotiation, immutable assets, no header rewriting).
+
 ## CI lanes
 
 Two gates, defined once each and reused everywhere:

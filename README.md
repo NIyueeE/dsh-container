@@ -82,9 +82,10 @@ simplification triggers are in [docs/upstream-contract.md](docs/upstream-contrac
   scripts can still send `Authorization: Basic`. `/api/remote.mux` is exempt and authenticates on dsh's `SameSite=Strict` session cookie.
 - Session held by the browser: a first visit without a cookie is 302'd to dsh's launch token; dsh sets the cookie and nothing is injected
   server side. DeepSeek account sign-in still needs a loopback origin (an SSH tunnel), see [docs/remote-access.md](docs/remote-access.md).
-- Streams and payload: SSE/WebSocket pass through unbuffered (verified against Caddy 2.6) with the 2 s heartbeat intact. A cold page load is
-  **≈2 MiB on the wire** (the combined client-plugin bundle is ≈1.9 MiB gzip; the image ships upstream's own compressed build unchanged).
-  The index is `no-store` and `/assets/*` is `immutable`.
+- Streams and payload: SSE/WebSocket pass through unbuffered (verified against Caddy 2.6) with the 2 s heartbeat intact. The proxy negotiates
+  zstd/gzip itself (it removes `Accept-Encoding` from the upstream request so dsh serves identity bytes): a cold 0.3.0-rc.4 page load is
+  **≈2.9 MiB on the wire**, with the two combined client-plugin bundles at ≈1.7 MiB and ≈0.84 MiB zstd (≈6.9 and ≈4.0 MiB raw); the image
+  ships upstream's client build unchanged. The index is `no-store`; `/assets/*` and `/plugins/??…` are `immutable`.
 - Telemetry: `DSH_TELEMETRY_MODE=DISABLED` in the entrypoint keeps upstream telemetry uploads silent unless you opt back in; upstream's
   DeepSeek session-log contributor is on by default and attaches session-log suffixes to DeepSeek API requests, see [docs/security.md](docs/security.md).
 - Extra args: `["--port", "8080"]` in the container command moves the internal port only; `3081` stays exposed.

@@ -123,15 +123,46 @@ sessions commonly are. Confirm with `matchMedia('(prefers-reduced-motion: reduce
 other sources are DevTools' *Emulate CSS media feature prefers-reduced-motion* and a
 `--force-prefers-reduced-motion` launch flag (`edge://version` prints the command line).
 
+**The UI sometimes stutters or freezes**
+The container proxy is not where the measurable long tasks are. Comparing
+`http://127.0.0.1:3081` with the public URL in Chromium gave the same client main-thread blocks on
+both paths on a 20-core host: about 0.84 s on a cold boot, about 0.33 s on a warm reload, and
+0.6–0.9 s when opening a session with a loaded history; the WebSocket heartbeat stayed a constant
+2.0 s through Caddy and an nginx front-end. dsh 0.3.0-rc.4 ships 95 client plugins (≈10.9 MiB of
+JavaScript over two combined bundles) and renders loaded session history in the page, so the
+freeze scales with upstream client code and session length, not with the proxy.
+
+What helps in practice:
+
+- Use **Settings → Work details → Compact** for long-running sessions; on a heavy test session that
+  reduced the session-open main-thread block from ~0.9 s to ~0.56 s (the rest is upstream).
+- Keep one UI tab per deployment; every tab runs its own copy of the client bundle and live render
+  loop.
+- Archive or delete huge old sessions from the UI and start fresh sessions periodically. Inspect
+  data with `du -sh ~/.dsh/sessions ~/.dsh/storages` and
+  `find ~/.dsh/sessions -name 'session.v4.jsonl.zstd' -printf '%s %p\n' | sort -nr | head`.
+  Do not delete files under a running dsh: use the UI, or stop the container and take a backup
+  first. Large histories cost more to load and render on the client.
+- If a freeze starts during streaming and only a page reload clears it, that is the external
+  proxy path, not this client cost; check the WebSocket upgrade headers and idle timeouts in
+  [remote-access.md](remote-access.md#external-reverse-proxy-with-tls-wan).
+- Do not patch upstream bundles to mask the cost; report a CPU profile upstream. The image ships
+  upstream's build output unmodified, and
+  [development.md](development.md#measuring-frontend-performance) shows how to reproduce these
+  numbers with the vendored Playwright.
+
 **Remote access feels slow**
 The proxy is not the bottleneck: WebSocket streams pass through unchanged and dsh's 2 s heartbeat
 arrives with a constant 2001 ms gap (verified through Caddy 2.6 and through an nginx front-end
-configured as above). Transfer size dominates, and the payload is upstream's own compressed client
-build: a cold page load is **≈2 MiB on the wire**, where the combined client-plugin bundle
-`plugins/??…` is the largest request at **≈1.9 MiB gzip (≈6.9 MiB raw)** and the Vite shell adds
-≈114 KiB gzip. Upstream minifies its bundles (whitespace and comments; identifiers stay readable)
-and emits client images as files, so the image ships `build:official` output unmodified and has no
-build-time payload step.
+configured as above). The generated Caddyfile compresses responses itself: it removes
+`Accept-Encoding` from the request forwarded to dsh (so dsh returns raw identity bytes and does no
+per-request compression on its single Node event loop) and negotiates `zstd`, falling back to
+`gzip` when the browser does not accept zstd. The client payload is upstream's own build output,
+unmodified by the image: on 0.3.0-rc.4 a cold page load is **≈2.9 MiB on the wire** with zstd
+(≈3.3 MiB before moving compression to Caddy), where the two combined client-plugin bundles
+`plugins/??…` are **≈1.7 MiB and ≈0.84 MiB zstd (≈6.9 MiB and ≈4.0 MiB raw)** and the Vite shell
+adds ≈0.12 MiB zstd. Upstream minifies its bundles (whitespace and comments; identifiers stay
+readable) and emits client images as files, so there is no build-time payload step.
 
 Whether a repeat visit is nearly free depends on caching:
 
@@ -139,18 +170,21 @@ Whether a repeat visit is nearly free depends on caching:
 - The combined bundle and the plugin chunks carry `immutable` plus a `rev` derived from each
   artifact's mtime/ctime/size, so an image upgrade, or even a metadata-only rewrite of those
   files, invalidates them and the browser re-downloads the bundle.
-- The Vite-hashed `/assets/*` tree gets no cache header from dsh itself; this image's proxy adds
-  `Cache-Control: public, max-age=31536000, immutable`, so a repeat navigation re-fetches only the
-  index (≈6 KiB gzip) instead of ~475 KiB of shell assets.
+- The Vite-hashed `/assets/*` tree is served by dsh with `Cache-Control: no-cache`; this image's proxy
+  replaces that header with `Cache-Control: public, max-age=31536000, immutable` on the proxied
+  response (replacement, not append: appending would leave the combined `no-cache` in force), so a
+  repeat navigation re-fetches only the index (a few KiB compressed) instead of ~475 KiB of shell
+  assets.
 - Client images (≈4.5 MiB in total, under each package's `lib/assets/`) are served by dsh itself
   from `/plugins/<package>/assets/<file>` with `immutable`, and are requested only when the
   account-onboarding screen that uses them opens.
 
-Server-side, dsh re-gzips the combined bundle on every request (there is no compressed-output
-cache): ≈0.2 s of CPU per cold request on a 20-core host. With access control enabled, a request
-that carries a valid `dsh-proxy-session` cookie costs one HMAC check in the proxy-auth service;
-only the login itself runs scrypt (about 0.1 to 0.2 s). `curl -u` is verified once and cached in
-memory for a minute. For anything beyond the LAN, put an authenticated TLS reverse proxy in front.
+Server-side, Caddy does the zstd/gzip compression in its own process (off dsh's event loop, with
+first bytes available immediately) and dsh only serializes the identity body. With access control
+enabled, a request that carries a valid `dsh-proxy-session` cookie costs one HMAC check in the
+proxy-auth service; only the login itself runs scrypt (about 0.1 to 0.2 s). `curl -u` is verified
+once and cached in memory for a minute. For anything beyond the LAN, put an authenticated TLS
+reverse proxy in front.
 
 `/api/remote.mux` (the WebSocket upgrade) is deliberately exempt from proxy authentication:
 browsers do not reliably attach credentials to WebSocket handshakes. It is authenticated by the

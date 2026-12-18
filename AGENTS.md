@@ -73,6 +73,28 @@ and fails unless every remaining tag and child manifest resolves (`validate-stat
    goes through the auth check (`/api/remote.mux` still reaches dsh, and a Host outside the allowlist is still
    403): never add an open fallback. It is proxy-layer code, not a `container/plugin/` plugin.
 
+### Performance and compression invariants
+
+- **Compression is Caddy's job, once**: the generated Caddyfile carries `encode zstd gzip` and the main
+  reverse_proxy removes `Accept-Encoding` upstream (`header_up -Accept-Encoding`), so dsh returns identity
+  bytes and its single Node event loop does not compress 11 MB bundles. The only other `header_up` lines are
+  the auth branch's `X-Forwarded-Proto` preservation. Do not add/remove header_up lines casually; smoke
+  asserts zstd/gzip negotiation and the header_up allowlist. Never make the image rewrite or post-process
+  upstream client artifacts (the contract and simplification triggers live in
+  [docs/upstream-contract.md](docs/upstream-contract.md)).
+- **Cache header replacement, not append**: `/assets/*` is served by dsh with `Cache-Control: no-cache`;
+  the Caddyfile's dedicated reverse_proxy for `@assets` uses `header_down Cache-Control
+  "public, max-age=31536000, immutable"` so the upstream value is replaced. A plain `header @assets` adds
+  a second Cache-Control line and the combined `no-cache` makes browsers revalidate every asset on each
+  navigation; smoke asserts exactly one Cache-Control line on the asset.
+- **Frontend long tasks are upstream client rendering, not the proxy**: on 0.3.0-rc.4 a cold boot blocks
+  the main thread ≈0.8 s, a warm reload ≈0.33 s, and opening a loaded 500-message session ≈0.6–0.9 s on both
+  loopback and public nginx paths; WebSocket pings stay at 2 s. The measured baseline, mitigations
+  (compact work details, session hygiene, one tab), and the Playwright/CPU-profile recipe are in
+  [docs/troubleshooting.md](docs/troubleshooting.md) and
+  [docs/development.md](docs/development.md#measuring-frontend-performance). Re-measure when upstream tags
+  change; do not patch upstream bundles to hide it.
+
 ### Hard constraints from upstream dsh (do not fight these)
 
 - **Upstream dsh (tags and `master`) rejects `--host 0.0.0.0`** (intentional safety design): dsh always

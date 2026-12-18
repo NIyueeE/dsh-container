@@ -18,8 +18,13 @@
 #      authority(Host 允许列表, 防 DNS rebinding); 浏览器没有 dsh 会话 cookie 时
 #      302 到 /?token=... 完成登录。另外补两条缓存策略: 两个索引入口(/ 与
 #      /index.html)no-store(动态启动清单), 内容哈希的 /assets/* immutable
-#      (dsh 自己不发缓存头, 否则每次导航重下约 475 KiB); 运行期崩溃自动重启
-#      (配置错误 fail-fast)。
+#      (dsh 自己发 no-cache, 必须替换其响应头, 否则每次导航都重校验约
+#      475 KiB); 运行期崩溃自动重启(配置错误 fail-fast)。压缩也由 Caddy 做
+#      (encode zstd gzip): 主反代用 header_up -Accept-Encoding 让 dsh 返回
+#      未压缩正文, 避免 dsh 的单线程事件循环在冷加载 11 MB 客户端 bundle
+#      时压缩, 也避免压缩后再被 Caddy 跳过; 浏览器按 Accept-Encoding 得到
+#      zstd 或 gzip。主反代的 header_up 只允许这一条(只删请求头, 不改写
+#      Host/Origin; 鉴权分支另有两条 X-Forwarded-Proto 透传)。
 #   4. 访问控制(可选, DSH_PROXY_USER + DSH_PROXY_PASSWORD 必须成对设置): 启动
 #      独立的代理鉴权服务(container/proxy-auth.mts, unix socket, 不占端口),
 #      Caddy 用 forward_auth 逐请求问它"这个请求有会话吗"。未登录的浏览器被
@@ -411,6 +416,9 @@ generate_caddyfile() {
 	auto_https off
 }
 :3081 {
+	# 单一压缩点: dsh 只收 identity 并返回原始字节, 这里按浏览器协商
+	# zstd/gzip, 每个响应只压一次(见上面第 3 条)。
+	encode zstd gzip
 	route {
 		# 只接受 loopback + 显式授权的 authority; 其余 Host 直接 403。
 		@badHost not host ${caddy_hosts}
@@ -447,9 +455,14 @@ EOF
 		# index.html 是动态启动清单(内联 bundle URL 与 rev): 必须禁缓存。
 		@index path / /index.html
 		header @index Cache-Control "no-store"
-		# /assets/* 是 Vite 构建的内容哈希产物; dsh 自己不发缓存头。
+		# /assets/* 是 Vite 构建的内容哈希产物; dsh 自己发 no-cache, 这里在
+		# 反代响应上替换成 immutable(header_down 替换而不是追加, 否则两个
+		# Cache-Control 合起来 no-cache 会让浏览器每次导航都重新校验)。
 		@assets path /assets/*
-		header @assets Cache-Control "public, max-age=31536000, immutable"
+		reverse_proxy @assets 127.0.0.1:${WEB_PORT} {
+			header_up -Accept-Encoding
+			header_down Cache-Control "public, max-age=31536000, immutable"
+		}
 
 		# 浏览器还没有 dsh 会话 cookie 时, 用插件写出的 launch token 完成
 		# 首次登录; dsh 在 303 里 Set-Cookie, 之后浏览器自己携带。
@@ -463,7 +476,9 @@ EOF
 		header @needsLogin Referrer-Policy "no-referrer"
 		redir @needsLogin "/?token=${token}" 302
 
-		reverse_proxy 127.0.0.1:${WEB_PORT}
+		reverse_proxy 127.0.0.1:${WEB_PORT} {
+			header_up -Accept-Encoding
+		}
 EOF
     cat >> "$CADDYFILE" <<EOF
 			}
@@ -477,9 +492,14 @@ EOF
 		# index.html 是动态启动清单(内联 bundle URL 与 rev): 必须禁缓存。
 		@index path / /index.html
 		header @index Cache-Control "no-store"
-		# /assets/* 是 Vite 构建的内容哈希产物; dsh 自己不发缓存头。
+		# /assets/* 是 Vite 构建的内容哈希产物; dsh 自己发 no-cache, 这里在
+		# 反代响应上替换成 immutable(header_down 替换而不是追加, 否则两个
+		# Cache-Control 合起来 no-cache 会让浏览器每次导航都重新校验)。
 		@assets path /assets/*
-		header @assets Cache-Control "public, max-age=31536000, immutable"
+		reverse_proxy @assets 127.0.0.1:${WEB_PORT} {
+			header_up -Accept-Encoding
+			header_down Cache-Control "public, max-age=31536000, immutable"
+		}
 
 		# 浏览器还没有 dsh 会话 cookie 时, 用插件写出的 launch token 完成
 		# 首次登录; dsh 在 303 里 Set-Cookie, 之后浏览器自己携带。
@@ -493,7 +513,9 @@ EOF
 		header @needsLogin Referrer-Policy "no-referrer"
 		redir @needsLogin "/?token=${token}" 302
 
-		reverse_proxy 127.0.0.1:${WEB_PORT}
+		reverse_proxy 127.0.0.1:${WEB_PORT} {
+			header_up -Accept-Encoding
+		}
 EOF
     cat >> "$CADDYFILE" <<EOF
 	}

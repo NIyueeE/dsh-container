@@ -11,7 +11,7 @@
 #
 # 构建流程: git clone 官方仓库 → checkout 指定 tag → pnpm install → pnpm run
 # build:official → 编译 landlock-run (static-musl, 缺它时 workspace-write 沙箱
-# fail-closed)。上游自己压缩客户端产物并 emit 客户端图片, 因此没有后处理步骤。
+# fail-closed)。上游自己 minify 客户端产物并 emit 客户端图片, 因此没有后处理步骤。
 # entrypoint 行为: dsh-web 守护 dsh web (崩溃自动重启, dsh-restart 手动重启)。
 #   - dsh web 监听 127.0.0.1:3080; 上游拒绝 --host 0.0.0.0。
 #   - Caddy 在 0.0.0.0:3081 反向代理, Host/Origin 原样转发; 外部 authority 由
@@ -373,7 +373,8 @@ RUN set -eux; \
 
 # ---------------------------------------------------------------------------
 # 11. 从源码构建 dsh(系统层 /opt/deepseek-harness; 构建产物与镜像绑定)
-#     客户端产物就是上游输出: 不抽图、不二次压缩、不改 .dsh-build 记录。
+#     客户端产物就是上游输出: 不抽图、构建期不二次压缩、不改 .dsh-build 记录
+#     (运行期传输压缩由 Caddy 做, 见 container/dsh-web.sh)。
 # ---------------------------------------------------------------------------
 RUN --mount=type=cache,target=/root/.pnpm-store,id=pnpm-store \
     set -eux; \

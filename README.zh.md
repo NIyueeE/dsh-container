@@ -71,8 +71,10 @@ sudo systemctl enable --now dsh.service
   `/api/remote.mux` 例外,靠 dsh 的 `SameSite=Strict` 会话 cookie 认证。
 - 会话由浏览器持有:首次无 cookie 访问被 302 到 dsh 的 launch token;dsh Set-Cookie 之后由浏览器自己携带,服务端不做注入。
   DeepSeek 账号登录仍要求浏览器 origin 是 loopback(SSH 隧道),见 [docs/remote-access.md](docs/remote-access.md)。
-- 流与体积:SSE/WebSocket 无缓冲直通(已对 Caddy 2.6 验证),dsh 的 2 秒心跳保持完整。冷启动整页 **≈2 MiB(线上字节)**,
-  其中合并后的 client-plugin bundle 约 1.9 MiB gzip,镜像原样使用上游已压缩的产物。索引 `no-store`,`/assets/*` 标 `immutable`。
+- 流与体积:SSE/WebSocket 无缓冲直通(已对 Caddy 2.6 验证),dsh 的 2 秒心跳保持完整。压缩由代理自己协商 zstd/gzip
+  (先删掉上游请求的 `Accept-Encoding`,让 dsh 返回原始 identity 字节):0.3.0-rc.4 冷启动整页 **≈2.9 MiB(线上字节)**,
+  其中两个合并 client-plugin bundle 分别约 1.7 MiB 与 0.84 MiB zstd(原始约 6.9 与 4.0 MiB);镜像原样使用上游客户端构建产物。
+  索引 `no-store`,`/assets/*` 与 `/plugins/??…` 标 `immutable`。
 - 遥测:entrypoint 设置 `DSH_TELEMETRY_MODE=DISABLED`,在你显式打开前不发送任何遥测上报;上游的 DeepSeek
   会话日志贡献者默认开启,会把会话日志后缀附加到 DeepSeek API 请求上,见 [docs/security.md](docs/security.md)。
 - 附加参数:通过容器 command 传 `["--port", "8080"]` 只改内部端口;`3081` 仍是对外端口。
