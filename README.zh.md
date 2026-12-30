@@ -18,13 +18,15 @@
 
 [English](README.md) | 中文
 
-<br>
-
-<img src="docs/images/proxy-login.png" alt="可选的账号密码登录页" width="480">
-
-<sub>可选的代理登录页。</sub>
-
 </div>
+
+## 预览
+
+可选的账号密码登录页,分别展示浅色与深色模式:
+
+| 浅色 | 深色 |
+|---|---|
+| <img src="docs/images/proxy-login-light.png" alt="浅色模式下的可选登录页" width="400"> | <img src="docs/images/proxy-login-dark.png" alt="深色模式下的可选登录页" width="400"> |
 
 ## 快速开始
 

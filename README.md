@@ -19,13 +19,15 @@ its toolchain, and a reverse proxy in one image, built from the official source 
 
 English | [中文](README.zh.md)
 
-<br>
-
-<img src="docs/images/proxy-login.png" alt="The optional account/password login page" width="480">
-
-<sub>The optional proxy login page.</sub>
-
 </div>
+
+## Preview
+
+The optional account/password login page, shown in light and dark mode:
+
+| Light | Dark |
+|---|---|
+| <img src="docs/images/proxy-login-light.png" alt="The optional login page in light mode" width="400"> | <img src="docs/images/proxy-login-dark.png" alt="The optional login page in dark mode" width="400"> |
 
 ## Quick start
 

@@ -55,8 +55,9 @@ justfile                 # build / debug / restart / test / lint recipes
 Required repository secrets: `DOCKER_PAT` for the Docker Hub mirror in `publish.yml` (the guard fails
 early when it is absent), and `RELEASE_PAT` for the watcher's tag push.
 
-The login preview in the README, `docs/images/proxy-login.png`, is a 720x640 viewport at 2x, captured
-from `/login` with the English copy in light mode. Re-capture it after changing
+The login previews in the README, `docs/images/proxy-login-light.png` and
+`docs/images/proxy-login-dark.png`, are 860x920 crops of a 720x640 viewport at 2x, captured from
+`/login` with the English copy in light and dark mode. Re-capture both after changing
 `container/proxy-auth.mts` or its brand assets, using the Playwright Chromium setup from
 [Verifying a plugin change in a headless browser](#verifying-a-plugin-change-in-a-headless-browser).
 
