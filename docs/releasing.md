@@ -107,12 +107,13 @@ push, missing base) forces the heavy gate. Pull requests run the light gate only
 
 ### Release notes
 
-The Release page body is composed at publish time by the `release` job and contains only:
+The Release page body is composed at publish time by the `publish` job and contains only:
 
 1. the upstream release notes for the same tag, quoted verbatim in a collapsed `<details>` block
    (fetched through the GitHub API; if the upstream tag has no Release page, only the link is
    emitted),
-2. GitHub's auto-generated commit list for this repository (`generate_release_notes`).
+2. GitHub's auto-generated commit list for this repository (the generate-notes API); both Release
+   creation and updates include it.
 
 The upstream notes are the authority on per-version migrations (session-log format, settings/preset
 storage, provider configuration), so this repository does not restate them per release, and keeps
