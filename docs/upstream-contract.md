@@ -103,8 +103,9 @@ Notes:
    (`$HOME` in the container).
 7. The served boot graph includes `@dsh-container/adapt`; the Plugins page shows a built-in
    "Container adaptation" card (no enable/disable switch) whose detail page carries the summary
-   and project link. The client half also swaps this item's Plugins-page artwork (detail hero and
-   navigation entry) for the packaged product mark with a scoped stylesheet keyed to the page's
+   and project link. It registers with `order: 0`, ahead of the official items that start at `10`.
+   The client half also swaps this item's Plugins-page artwork (detail hero and navigation entry)
+   for the packaged product mark with a scoped stylesheet keyed to the page's
    `data-plugin-item(-detail)` attributes and the `_identity`/`_icon` class suffixes; if upstream
    renames any of those, the icon falls back to the default artwork. Smoke asserts the boot row
    and the product-mark assets; the visual card is covered by the headless browser check.

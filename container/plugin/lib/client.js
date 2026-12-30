@@ -176,7 +176,7 @@ window.__ModuleLoader__.load({
       ctx.slots.inject("plugins.item", () => ctx.slots.register({
         name: "plugins.item",
         id: "dsh-container",
-        order: 50,
+        order: 0,
         label: () => t("title"),
         locale: NS
       }, Card));

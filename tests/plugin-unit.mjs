@@ -161,7 +161,7 @@ const clientContext = {
 }
 clientPlugin.apply(clientContext)
 assert.equal(clientRegistrationOptions?.id, 'dsh-container', 'card id changed')
-assert.equal(clientRegistrationOptions?.order, 50, 'card order changed')
+assert.equal(clientRegistrationOptions?.order, 0, 'card order changed')
 assert.equal(clientRegistrationOptions?.label(), '容器适配', 'card label changed')
 assert.equal(injectedStyles.length, 1, 'client must inject its item-icon style once')
 assert.equal(injectedStyles[0].dataset.dshContainerAdapt, 'page-icons', 'icon style marker changed')
