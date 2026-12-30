@@ -155,11 +155,37 @@ const textOf = node => {
   if (node === null || typeof node !== 'object') return ''
   return textOf(node.children ?? [])
 }
-assert.match(textOf(clientCardComponent({ view: 'summary' })), /镜像运行所需的运行期适配/, 'card summary changed')
-const detailText = textOf(clientCardComponent({ view: 'page' }))
-assert.match(detailText, /登录链路/, 'detail page lost the login category')
+const nodesOf = (node, out = []) => {
+  if (Array.isArray(node)) {
+    for (const child of node) nodesOf(child, out)
+    return out
+  }
+  if (node !== null && typeof node === 'object') {
+    out.push(node)
+    nodesOf(node.children ?? [], out)
+  }
+  return out
+}
+assert.match(
+  textOf(clientCardComponent({ view: 'summary' })),
+  /容器侧的登录重定向与无桌面设置页适配/,
+  'card summary changed',
+)
+const detailNode = clientCardComponent({ view: 'page' })
+const detailText = textOf(detailNode)
+assert.match(detailText, /运行期钩子/, 'detail page lost the section heading')
+assert.match(detailText, /Caddy 负责首次登录重定向/, 'detail page lost its explanation')
+assert.match(detailText, /登录重定向/, 'detail page lost the login row')
+assert.match(detailText, /设置文档/, 'detail page lost the settings row')
+assert.match(detailText, /已隐藏/, 'detail page lost the settings value')
 assert.match(detailText, /随 dsh-container 镜像内置/, 'detail page lost its provenance line')
-assert.match(detailText, /https:\/\/github\.com\/NIyueeE\/dsh-container/, 'detail page lost the project link')
+assert.match(detailText, /GitHub 上的 dsh-container/, 'detail page lost the project link label')
+const projectLink = nodesOf(detailNode).find(node => node.type === 'a')
+assert.equal(
+  projectLink?.props?.href,
+  'https://github.com/NIyueeE/dsh-container',
+  'detail page lost the project link',
+)
 
 // Config 走 Standard Schema(Cordis resolveConfig 直接调 '~standard'.validate)。
 assert.equal(plugin.Config['~standard'].version, 1, 'Config must be a Standard Schema v1 validator')
