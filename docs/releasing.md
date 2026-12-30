@@ -117,7 +117,7 @@ The Release page body is composed at publish time by the `release` job and conta
 The upstream notes are the authority on per-version migrations (session-log format, settings/preset
 storage, provider configuration), so this repository does not restate them per release, and keeps
 this image's own upgrade guidance in durable documentation instead:
-[deployment.md](deployment.md) § 4 (the one-way volume rule) and
+[deployment.md](deployment.md) § 5 (the one-way volume rule) and
 [§ Upgrading data volumes to the image-owned toolchain](#upgrading-data-volumes-to-the-image-owned-toolchain)
 below (the pre-toolchain-layout cleanup commands).
 

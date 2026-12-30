@@ -12,9 +12,30 @@ The Compose example also works on Docker Desktop for macOS and Windows.
 - Port `3081` free (the exposed port; dsh itself listens on `127.0.0.1:3080` inside the container)
 - In-container rootless podman needs a host runtime that allows nested user namespaces and fuse
   (Docker's default seccomp profile may block it). The image side is fully configured; see
-  §7 "In-container podman" and [security.md](security.md)
+  [in-container-podman.md](in-container-podman.md) and [security.md](security.md)
 
-## 2. Docker Compose deployment
+## 2. Configuration
+
+These environment variables and the container command are the supported runtime configuration
+surface. Other paths and defaults are fixed by the image.
+
+| Variable | Default | Description |
+|---|---|---|
+| `DSH_PROXY_USER` / `DSH_PROXY_PASSWORD` | *(empty)* | Enables the account/password login page on the proxy. Set both or neither; `dsh-web` refuses to start with only one. `/api/remote.mux` stays exempt and uses dsh's session cookie. See [security.md](security.md#access-control-is-a-login-page-not-a-browser-dialog). |
+| `DSH_PUBLIC_URL` | `http://127.0.0.1:3081/` | Browser-facing root used in the advertised URL and the launch-token URL. Set it to the external URL for LAN or public deployments. It grants no trust; the browser authority must still be named by `DSH_TRUSTED_HOST` or derived from this value. |
+| `DSH_TRUSTED_HOST` | *(empty; derived from `DSH_PUBLIC_URL`)* | Comma-separated authorities (host or host:port) accepted by dsh's `/api` fence and Caddy's Host allowlist. |
+| `DSH_TELEMETRY_MODE` | `DISABLED` | Telemetry policy. `DISABLED` turns off feedback and product-analytics uploads and works on every supported release; newer releases also accept `FEEDBACK_ONLY` or a comma-separated channel list such as `FEEDBACK,PRODUCT` ([security.md](security.md#telemetry-is-off-by-default)). It does not control the DeepSeek session-log contributor. |
+
+The container command accepts `--port <N>` or `--port=<N>` for dsh's internal port. The exposed port
+stays `3081`; see [troubleshooting.md](troubleshooting.md) for the accepted range and rejected values.
+
+Paths follow the image layout. dsh data and scratch files live under `~/.dsh` (scratch in
+`~/.dsh/tmp`), writable caches under `~/.cargo` and `~/.local/share`, and user-installed tools under
+`~/.local/bin`. The image owns `/usr/local/bin` and `/opt/rust`, and `/home/dsh` is the single
+persistence boundary. [build.md](build.md) explains the toolchain and data split; the two deployment
+sections below cover the volume mounts.
+
+## 3. Docker Compose deployment
 
 ```bash
 docker compose -f examples/compose.yaml up -d
@@ -60,7 +81,7 @@ prefer Docker Hub.
   stays ephemeral: the launch token, Caddyfile, `dsh-web` PID file and the `XDG_RUNTIME_DIR`
   fallback are deliberately not persisted.
 
-## 3. Podman Quadlet deployment (recommended)
+## 4. Podman Quadlet deployment (recommended)
 
 ```bash
 sudo mkdir -p /etc/containers/systemd
@@ -75,13 +96,13 @@ journalctl -u dsh.service -f | grep 'dsh web:'
 Open `http://127.0.0.1:3081/` (default `PublishPort=127.0.0.1:3081:3081`). The first visit is
 redirected to dsh's launch token, and the browser keeps the session cookie from then on.
 
-- `PublishPort=127.0.0.1:3081:3081` is the loopback default from §2; for plain LAN publishing use
+- `PublishPort=127.0.0.1:3081:3081` is the loopback default from §3; for plain LAN publishing use
   `PublishPort=3081:3081` and enable access control.
 - The `dsh-home` volume covers the whole `/home/dsh` (same persistence model as Compose); for
   host-visible storage replace it with a bind mount owned by uid 1000. For user-level rootless
   podman, put the file in `~/.config/containers/systemd/` and set `WantedBy=default.target`.
 
-## 4. Updating dsh and the image
+## 5. Updating dsh and the image
 
 dsh is built into the image at `/opt/deepseek-harness` and there is no runtime npm auto-update.
 To run a different dsh version, publish or use an image built from that upstream tag. The build
@@ -110,7 +131,7 @@ Release page are the authority on what a version changes. Do not roll the image 
   periodically pull new images and restart the container.
 - Compose: `docker compose pull && docker compose up -d` achieves the same manually.
 
-### 4.1 Restart dsh web without restarting the container
+### 5.1 Restart dsh web without restarting the container
 
 `dsh web` runs under a small supervisor (`dsh-web`) that restarts it automatically if it exits. To
 force a restart from inside the running container:
@@ -124,12 +145,12 @@ This sends `SIGTERM` to the current `dsh web` process; the supervisor starts it 
 container command arguments. Use it after manually changing dsh config/files that need a reload,
 without bouncing Caddy or the whole container.
 
-### 4.2 Keeping the UI responsive
+### 5.2 Keeping the UI responsive
 
 The container proxy is not the source of UI stutter: measured main-thread blocks (≈0.8 s cold
-boot, ≈0.33 s warm reload, ≈0.6–0.9 s opening a session with a 500-message loaded history) come
-from upstream dsh client rendering — 0.3.0-rc.4 ships 95 client plugins (≈10.9 MiB of JavaScript)
-— and are the same on loopback and through a public reverse proxy. The proxy affects transfer
+boot, ≈0.33 s warm reload, 0.6 to 0.9 s opening a session with a 500-message loaded history) come
+from upstream dsh client rendering (0.3.0-rc.4 ships 95 client plugins, ≈10.9 MiB of JavaScript)
+and are the same on loopback and through a public reverse proxy. The proxy affects transfer
 time only: Caddy negotiates zstd/gzip upstream of the browser (`Accept-Encoding` is removed from
 the request it sends to dsh) and immutable assets are cached by the browser. Diagnosis and measured
 baselines are in [troubleshooting.md](troubleshooting.md) and
@@ -150,7 +171,7 @@ Practical maintenance:
   dsh is stopped if it grows. Do not patch upstream client bundles to chase UI cost; profile and
   report upstream instead.
 
-## 5. Offline use
+## 6. Offline use
 
 The running image does not contact the npm registry, and there is no boot-time dsh update to
 disable. The common agent CLI tools (`python3`, `rg`, `fd`, `ssh`, `zip`, ...) are built in, so a

@@ -29,7 +29,7 @@ tests/
   newest-tag.mjs         # semver-aware "is this the newest dsh-v* tag" helper (publish downgrade guard)
   compare-tags.mjs       # upstream-vs-this-repo tag comparison (newest + skipped tags) for the watcher and CI
 docs/
-  deployment.md          # deployment & maintenance guide (Compose, Quadlet, updates, offline)
+  deployment.md          # deployment guide (configuration, Compose, Quadlet, updates, offline)
   remote-access.md       # exposure modes, TLS reverse proxies, account sign-in
   tools.md               # built-in tools, persistent installs, global agent instructions
   in-container-podman.md # nested rootless podman and host requirements
@@ -39,6 +39,7 @@ docs/
   releasing.md           # image tags, publishing & release automation
   upstream-contract.md   # the upstream contract and its behavioral enforcement points
   development.md         # this file
+  images/                # README preview images, including the proxy login page
 justfile                 # build / debug / restart / test / lint recipes
 .github/
   dependabot.yml         # Dependabot: weekly github-actions updates only (moving base image is intentional)
@@ -53,6 +54,11 @@ justfile                 # build / debug / restart / test / lint recipes
 
 Required repository secrets: `DOCKER_PAT` for the Docker Hub mirror in `publish.yml` (the guard fails
 early when it is absent), and `RELEASE_PAT` for the watcher's tag push.
+
+The login preview in the README, `docs/images/proxy-login.png`, is a 720x640 viewport at 2x, captured
+from `/login` with the English copy in light mode. Re-capture it after changing
+`container/proxy-auth.mts` or its brand assets, using the Playwright Chromium setup from
+[Verifying a plugin change in a headless browser](#verifying-a-plugin-change-in-a-headless-browser).
 
 ## Validation checklist
 
@@ -130,8 +136,8 @@ opening a session with a loaded 500-message history; the streaming tail can add 
 These are all client-side upstream rendering, not Caddy/auth/nginx.
 
 Do not treat those numbers as fixed: upstream adds client plugins between tags. Re-measure when
-`docs/troubleshooting.md` or `README.md` numbers are updated, and do not post-process upstream
-bundle bytes to make the profile look better. The measured baseline and practical mitigations
+the numbers in `docs/troubleshooting.md` or `docs/deployment.md` are updated, and do not post-process
+upstream bundle bytes to make the profile look better. The measured baseline and practical mitigations
 (compact work details, session hygiene) live in
 [troubleshooting.md](troubleshooting.md#the-ui-sometimes-stutters-or-freezes); the smoke gate
 asserts the proxy half (zstd/gzip negotiation, immutable assets, no header rewriting).
