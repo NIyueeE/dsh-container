@@ -21,7 +21,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # publish.yml 的 light job 复用本 workflow; 把 event_name 带进组名, 让
+  # "main push 的 CI" 与 "从 main dispatch 的 publish" 分开, 否则两者同组
+  # 会互相 cancel(cancel-in-progress: true), 发布中的 light job 可能被误杀。
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
