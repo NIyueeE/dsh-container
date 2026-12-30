@@ -1,5 +1,10 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/container-adapt-icon-dark.svg">
+  <img src="docs/assets/container-adapt-icon-light.svg" alt="dsh-container 产品标识" width="72" height="72">
+</picture>
+
 # dsh Container Image
 
 **[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)(`dsh`)的开箱即用容器:agent、完整工具链与反向代理集成于一个镜像,基于官方源码 tag 构建。**

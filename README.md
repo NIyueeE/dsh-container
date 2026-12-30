@@ -1,5 +1,10 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/container-adapt-icon-dark.svg">
+  <img src="docs/assets/container-adapt-icon-light.svg" alt="dsh-container product mark" width="72" height="72">
+</picture>
+
 # dsh Container Image
 
 **[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) as a batteries-included

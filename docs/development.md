@@ -29,6 +29,8 @@ tests/
   newest-tag.mjs         # semver-aware "is this the newest dsh-v* tag" helper (publish downgrade guard)
   compare-tags.mjs       # upstream-vs-this-repo tag comparison (newest + skipped tags) for the watcher and CI
 docs/
+  assets/
+    container-adapt-icon-*.svg # README product mark (gray frame, theme-aware whale, blue spark)
   deployment.md          # deployment & maintenance guide (Compose, Quadlet, updates, offline)
   remote-access.md       # exposure modes, TLS reverse proxies, account sign-in
   tools.md               # built-in tools, persistent installs, global agent instructions
