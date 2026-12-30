@@ -22,11 +22,19 @@
 
 ## 预览
 
+### 登录页
+
 可选的账号密码登录页,分别展示浅色与深色模式:
 
 | 浅色 | 深色 |
 |---|---|
 | <img src="docs/images/proxy-login-light.png" alt="浅色模式下的可选登录页" width="400"> | <img src="docs/images/proxy-login-dark.png" alt="深色模式下的可选登录页" width="400"> |
+
+### 容器适配插件
+
+插件页上的内置"容器适配"卡片:
+
+<img src="docs/images/container-adapt-plugin.png" alt="插件页上的容器适配卡片" width="900">
 
 ## 快速开始
 

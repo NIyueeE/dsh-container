@@ -39,7 +39,7 @@ docs/
   releasing.md           # image tags, publishing & release automation
   upstream-contract.md   # the upstream contract and its behavioral enforcement points
   development.md         # this file
-  images/                # README preview images, including the proxy login page
+  images/                # README preview images (proxy login page, plugin card)
 justfile                 # build / debug / restart / test / lint recipes
 .github/
   dependabot.yml         # Dependabot: weekly github-actions updates only (moving base image is intentional)
@@ -60,6 +60,11 @@ The login previews in the README, `docs/images/proxy-login-light.png` and
 `/login` with the English copy in light and dark mode. Re-capture both after changing
 `container/proxy-auth.mts` or its brand assets, using the Playwright Chromium setup from
 [Verifying a plugin change in a headless browser](#verifying-a-plugin-change-in-a-headless-browser).
+`docs/images/container-adapt-plugin.png` is a 2340x1060 crop of the Plugins page at 2x, rendered
+from an isolated instance with a clean home and the English locale, loading the current
+`container/plugin` source through the overlay. This matters because the plugin baked into an older
+image still shows the previous card and default icon. The crop drops the workspace and session
+sidebar.
 
 ## Validation checklist
 

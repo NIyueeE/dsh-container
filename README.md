@@ -23,11 +23,19 @@ English | [中文](README.zh.md)
 
 ## Preview
 
+### Login page
+
 The optional account/password login page, shown in light and dark mode:
 
 | Light | Dark |
 |---|---|
 | <img src="docs/images/proxy-login-light.png" alt="The optional login page in light mode" width="400"> | <img src="docs/images/proxy-login-dark.png" alt="The optional login page in dark mode" width="400"> |
+
+### Container-adapt plugin
+
+The built-in Container adaptation card on the Plugins page:
+
+<img src="docs/images/container-adapt-plugin.png" alt="The Container adaptation card on the Plugins page" width="900">
 
 ## Quick start
 
