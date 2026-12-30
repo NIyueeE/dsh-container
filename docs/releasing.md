@@ -7,7 +7,7 @@ Each release pushes one multi-platform image (Linux `amd64` + `arm64`) with thre
 | Tag | Source | Description |
 |---|---|---|
 | `dsh-v*` (e.g. `dsh-v0.2.1-rc.2`) | upstream dsh tags | the release artifact; image tag, release page tag, and built dsh source tag are all the same upstream tag |
-| `latest` | newest `dsh-v*` release | points to the most recent release; what the examples pull |
+| `latest` | semver-newest `dsh-v*` release | points to the newest release; backfills and repairs of older tags never move it; what the examples pull |
 | `<commit-sha>` | release builds | names the image published from that repo commit; releases cut from the same commit share it, and the newer one takes it |
 
 The version tag keeps the full `dsh-` prefix and is not published as a bare `v*` tag, so it never
@@ -24,15 +24,20 @@ Re-pushing an **older** `dsh-v*` tag is refused: the publish workflow's guard co
 the newest existing `dsh-v*` tag and stops before building anything, leaving the tag in place for
 inspection. Re-pushing the **newest** tag is allowed (that is how a failed publish is retried). An
 older tag whose image tag was lost can still be rebuilt through the manual repair dispatch
-(see [Repairing a published image tag](#repairing-a-published-image-tag)).
+(see [Repairing a published image tag](#repairing-a-published-image-tag)). An older tag that was
+never mirrored here at all can be published with the backfill dispatch
+(see [Backfilling a missed release](#backfilling-a-missed-release)); it leaves `:latest` and the
+GitHub Release "Latest" on the semver-newest tag.
 
 ## Publish workflow (`.github/workflows/publish.yml`)
 
 A release is a tag push: `on: push: tags: ['dsh-v*']` is the only automatic trigger. Pushing the tag
 is the manual path; the watcher below pushes it for you when a new upstream tag appears. The
-workflow also accepts a manual `workflow_dispatch` with a `tag` input, which rebuilds an
-already-published tag instead of publishing a new release (see
-[Repairing a published image tag](#repairing-a-published-image-tag)).
+workflow also accepts a manual `workflow_dispatch` with a `tag` input: by default it rebuilds an
+already-published tag in place (repair, see
+[Repairing a published image tag](#repairing-a-published-image-tag)); with `backfill=true` it
+publishes a missed older tag, creating the missing git tag only after smoke passes (see
+[Backfilling a missed release](#backfilling-a-missed-release)).
 
 ```text
 git push origin dsh-v0.2.1-rc.2
@@ -47,9 +52,11 @@ build    matrix: amd64 + arm64 on native runners, each pushed BY DIGEST (no tag 
   │
 smoke    smoke.yml: both architectures, tests/smoke.sh, pure gate → ok
   │
-publish  imagetools create → :<tag> + :<sha> (+ :latest when newest)
+publish  create the missing git tag (backfill only, after smoke)
+         imagetools create → :<tag> + :<sha> (+ :latest when newest)
          assert the merged manifest lists both real platforms (attestations ignored)
-         gh release create/edit  →  close the tracker issue
+         assert :latest did not move for a non-newest tag
+         gh release create/edit (--latest=false for a non-newest tag) → close the tracker issue
 ```
 
 The smoke run pulls **the exact digests that are about to be merged**, so the tested artifact is the
@@ -60,7 +67,8 @@ deletes the git tag (after confirming it still points at the same commit and tha
 exist in GHCR). Once the image tag exists, the tag is kept and only the missing Release is reported.
 
 The workflow is idempotent: re-running it for the same tag re-merges the same digests and edits the
-existing Release. It refuses tags older than the newest `dsh-v*` tag, leaving them in place.
+existing Release. It refuses tags older than the newest `dsh-v*` tag on the push path, leaving them
+in place; the repair and backfill dispatches are the explicit overrides for existing older tags.
 
 ### Gates
 
@@ -70,9 +78,9 @@ existing Release. It refuses tags older than the newest `dsh-v*` tag, leaving th
 | heavy | `smoke.yml` | the image actually runs: login redirect, session cookie, `/api` fence, plugin boot row and client payload, telemetry default, provenance/OCI labels/platform, both architectures | ~20 min, 2 builds |
 
 `main` pushes always run the light gate and run the heavy gate only when the diff touches the
-runtime surface: `Containerfile`, `container/**`, `tests/smoke.sh`,
-`.github/workflows/smoke.yml`. A diff that cannot be computed (force push, missing base) forces the
-heavy gate. Pull requests run the light gate only; every publish runs both.
+runtime surface: `Containerfile`, `container/**`, `tests/smoke.sh`, `tests/semver.mjs`,
+`tests/newest-upstream.mjs`, `.github/workflows/smoke.yml`. A diff that cannot be computed (force
+push, missing base) forces the heavy gate. Pull requests run the light gate only; every publish runs both.
 
 ### Release notes
 
@@ -121,26 +129,39 @@ moving base-image tag is intentional):
 ### Upstream tag watcher (`.github/workflows/upstream-tag.yml`)
 
 Dependabot cannot watch another repository's git tags, so a small scheduled workflow does it.
-Running every 3 hours (`0 */3 * * *`, plus on every `dsh-v*` tag push and on manual dispatch), it
-compares the newest `dsh-v*` tag of `deepseek-ai/deepseek-harness` with the newest `dsh-v*` tag of
-this repository (semver-aware, so a stable tag outranks its pre-releases:
-`dsh-v0.2.1-alpha.5` < `dsh-v0.2.1`). Only the newest upstream tag is ever released here, so when
-upstream ships two tags inside one interval the intermediate one gets no image in this repository.
-Actions' `schedule` is best-effort queueing: measured runs
-landed 4-9 h late, so a single daily run could take ~30 h to notice a new upstream tag; eight runs
-a day cap the worst case at ~7-12 h.
+Running every 30 minutes (`5,35 * * * *`, offset from the top of the hour where Actions' scheduler
+is most congested, plus on manual dispatch), it compares the newest `dsh-v*` tag of
+`deepseek-ai/deepseek-harness` with the newest `dsh-v*` tag of this repository (semver-aware, so a
+stable tag outranks its pre-releases: `dsh-v0.2.1-alpha.5` < `dsh-v0.2.1`). Only the newest upstream
+tag is released automatically. Upstream tags newer than this repository's newest tag that were
+skipped in the same poll window are listed on the newest tag's tracker issue with a ready-to-run
+`backfill=true` dispatch command, and each skipped tag also gets its own tracker issue that stays
+open until the tag has a GitHub Release. A missed tag therefore remains visible instead of
+disappearing when the newest release closes its tracker issue; when the tags are equal, the watcher
+also checks the most recent transition window (upstream tags absent here and newer than this
+repository's previous-newest tag) and opens or keeps those per-tag issues, without rescanning the
+whole historical backlog. Actions' `schedule` is best-effort queueing and can be delayed; 48 short
+polls a day (plus the offset) keep the detection window short without relying on a single daily
+slot.
 
 - When upstream is ahead, the watcher opens one tracker issue ("New upstream dsh release
   available: …") with the release-notes link, the upstream diff, and the manual `git tag` / `git
   push` commands. When `RELEASE_PAT` is configured it also creates that tag at the tip of `main`
   and pushes it, which is what starts the publish pipeline, unless the tag already failed a publish
   within the last 24 hours, in which case the watcher stays quiet (that backoff stops a broken tag
-  from rebuilding every 3 hours);
+  from rebuilding every 30 minutes). Any skipped intermediate tags in the same window are listed
+  there with `gh workflow run publish.yml -f tag=<tag> -f backfill=true` and get their own tracker
+  issues;
 - When the tags are equal, tracker issues whose tag now has a GitHub Release are closed. The same
   run does a release health check on the newest tag: if there is no Release, it opens or keeps
-  "Release pipeline not published: `<tag>`" with the latest `publish.yml` run link and the `gh run
-  download` commands. Runs triggered by a tag push skip the check (a publish takes ~25 minutes and
-  would otherwise look like a failure); the 3-hourly schedule picks it up.
+  "Release pipeline not published: `<tag>`" with the latest tag-push `publish.yml` run link and the
+  `gh run download` commands. To stay quiet while a publish is still underway, the check skips a tag whose
+  `publish.yml` run is queued or in progress, when any publish run is still underway, when the
+  repository was pushed within the last 15 minutes (a retry's run may still be queued), or when the
+  tag's tracker issue is newer than 15 minutes (a push-to-run creation delay of 2-6 minutes is
+  normal). Once the run finishes without a Release, or a tag's tracker issue is older than 15
+  minutes and it still has no run, the issue is opened or kept; the issue also carries the
+  latest-safe backfill command.
 
 The upstream repository can be overridden with the `DSH_UPSTREAM_REPO` repository variable
 (default `deepseek-ai/deepseek-harness`); the publish workflow uses it for the Release notes too.
@@ -170,9 +191,11 @@ gh run download <run-id> -n smoke-diagnostic-amd64 -D ./diag
 jq '.failed_check, .message' ./diag/smoke-diag/smoke-diagnostic.json
 ```
 
-A failed publish also PATCHes one status comment on the tracker issue for that tag ("New upstream
-dsh release available: `<tag>`") with the same information, so the issue is the first place to look.
-CI smoke failures on `main` deliberately post no issue comment. Use the commands above.
+A failed tag-push publish also PATCHes one status comment on the tracker issue for that tag ("New
+upstream dsh release available: `<tag>`") with the same information, so the issue is the first place
+to look; repair and backfill dispatches do not touch the tracker issue and report on the workflow
+run instead. CI smoke failures on `main` deliberately post no issue comment. Use the commands
+above.
 
 ### Retrying a failed publish
 
@@ -185,6 +208,8 @@ git push -f origin dsh-v0.2.1-rc.2
 ```
 
 The watcher's 24-hour backoff only affects its own automatic re-tagging; a manual push always works.
+A failed backfill never creates the git tag before smoke passes, so re-dispatching with
+`backfill=true` is the retry path.
 
 ### Repairing a published image tag
 
@@ -210,12 +235,43 @@ The rebuilt image is not the artifact that was originally released: the in-image
 (see [build.md](build.md#toolchain-versions-float-by-design)), so use it only to restore a tag that
 cannot be pulled. A healthy release does not need it.
 
+### Backfilling a missed release
+
+The watcher releases only the newest upstream tag in each poll window, so a tag published in the
+same window as a newer one is reported on the tracker issue but not released automatically. Publish
+one of those tags later without moving `:latest` or the Release "Latest":
+
+```bash
+gh workflow run publish.yml --repo niyueee/dsh-container -f tag=dsh-v0.4.0-rc.2 -f backfill=true
+```
+
+A backfill run differs from both a tag push and a repair:
+
+- the tag must exist upstream, but it does not need to exist in this repository yet; the run is
+  dispatched from `main`, builds the dispatched `main` commit, and creates the missing git tag only
+  **after** both architectures pass smoke, so a failed build leaves no tag behind (a failure in a
+  later merge/Release step keeps the tag, and a re-dispatch retries from its commit);
+- if the tag already exists (for example after a partial failure, or to add a missing Release to an
+  older tag), the run builds **the tag's own commit** instead and simply creates or updates the
+  Release;
+- the same light + build + smoke gates run, `:<tag>` and `:<sha>` are merged, the Release gets the
+  usual upstream notes, and the tracker issue is closed;
+- `:latest` and the GitHub Release "Latest" move only when the backfilled tag is actually the
+  semver-newest `dsh-v*` tag. The workflow asserts that both are unchanged before it succeeds, so a
+  `dsh-v0.4.0-rc.2` backfill leaves them on `dsh-v0.4.1-alpha.1`.
+
+Because the missing tag is created from the dispatched `main` commit, its `:<sha>` alias belongs to
+that commit. If that commit already owns a `:<sha>` alias from an earlier release, the backfill moves
+it under the same accepted shared-commit rule as any re-publish from that commit; dispatch after
+`main` has advanced when you need a distinct alias. A tag push for an older tag is still refused;
+backfill is the explicit, latest-safe override.
+
 ### Dependabot (`.github/dependabot.yml`)
 
 Weekly version updates for the dependencies that are pinned in this repository:
 
-- `github-actions`: the action pins in every workflow (`actions/checkout`, `docker/*`,
-  `actions/upload-artifact`, `actions/download-artifact`).
+- `github-actions`: the action pins in every workflow (`actions/checkout`, `actions/cache`,
+  `docker/*`, `actions/upload-artifact`, `actions/download-artifact`).
 
 The base image deliberately follows the moving `debian:13-slim` tag and lives behind an `ARG`, which
 Dependabot's `docker` ecosystem cannot update; there is intentionally no `docker` update entry.

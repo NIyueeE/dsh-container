@@ -13,14 +13,16 @@ behavior is no longer observable in the smoke output is the first thing to inspe
 
 **The image follows upstream's newest `dsh-v*` tag.** Releases are cut from the newest upstream
 tag, and `tests/smoke.sh` is the only gate that decides whether a tag may be published, so the
-build deliberately carries no version floor. Older tags carry no guarantee: `dsh-v0.2.1-alpha.1`
-and `alpha.2` still gate settings persistence on `$host.isLoopback`, and the image no longer
-injects the `__DSH_TRANSPORT__` row that used to lift it, so those two tags lose settings over
-non-loopback access. Upstream removed the gate itself in `0.2.1-alpha.3`. The contract is written
-against `dsh-v0.2.1-rc.2` and stays valid for later tags unless a check reports drift; item 5
-changed shape in `0.2.3-alpha.1`, where the launch URL moved from `Connection` to the
-`host-authentication-token` plugin. The container plugin reads that event only: `Connection`
-dropped `authenticatedUrl()` in 0.3.0, and the image follows only the newest tag.
+build deliberately carries no version floor. The watcher releases only the newest tag automatically;
+an older tag is published only through an explicit latest-safe backfill, which passes the same
+smoke gate. Older tags that were never published or backfilled carry no guarantee:
+`dsh-v0.2.1-alpha.1` and `alpha.2` still gate settings persistence on `$host.isLoopback`, and the
+image no longer injects the `__DSH_TRANSPORT__` row that used to lift it, so those two tags lose
+settings over non-loopback access. Upstream removed the gate itself in `0.2.1-alpha.3`. The
+contract is written against `dsh-v0.2.1-rc.2` and stays valid for later tags unless a check reports
+drift; item 5 changed shape in `0.2.3-alpha.1`, where the launch URL moved from `Connection` to
+the `host-authentication-token` plugin. The container plugin reads that event only: `Connection`
+dropped `authenticatedUrl()` in 0.3.0.
 
 When a contract item changes, update this document and the affected enforcement point in
 `container/*.sh`, and adjust `tests/smoke.sh` when the behavior itself changed. The smoke suite is

@@ -4,7 +4,8 @@ name: CI
 # 重门 = smoke.yml: 永远双架构, 由本文件的 smoke job 在 main 上按严格准入调用。
 #
 # 准入(严格、fail-closed): 只有改动命中运行时面才进重门 ——
-#   Containerfile / container/** / tests/smoke.sh / .github/workflows/smoke.yml
+#   Containerfile / container/** / tests/smoke.sh / tests/semver.mjs /
+#   tests/newest-upstream.mjs / .github/workflows/smoke.yml
 # 文档、README、其他测试脚本、其他 workflow 改动都只跑轻门。diff 无法计算
 # (force push、before 缺失、浅克隆)时按"需要重门"处理, 宁可多跑一次也不漏检。
 #
@@ -57,7 +58,7 @@ jobs:
               && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
               && files="$(git diff --name-only "$BEFORE" "$GITHUB_SHA" 2>/dev/null)"; then
             heavy=false
-            if grep -qE '^(Containerfile$|container/|tests/smoke\.sh$|\.github/workflows/smoke\.yml$)' <<<"$files"; then
+            if grep -qE '^(Containerfile$|container/|tests/smoke\.sh$|tests/semver\.mjs$|tests/newest-upstream\.mjs$|\.github/workflows/smoke\.yml$)' <<<"$files"; then
               heavy=true
             fi
           fi
@@ -107,6 +108,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
+      # 轻门每次都要装固定版本的 typescript + @types/node; 按 validate-static.sh
+      # 的内容哈希缓存(版本号是脚本里的常量, 脚本一改 key 就变), 避免每个 push、
+      # PR 和 publish 都重新访问 npm registry。
+      - name: Cache the light gate's TypeScript toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/dsh-container-ts-*
+          key: ${{ runner.os }}-dsh-container-ts-${{ hashFiles('tests/validate-static.sh') }}
 
       # 静态门禁的单一来源: tests/validate-static.sh 同时被 CI、publish 的
       # light job 与本地 `just lint` 使用。

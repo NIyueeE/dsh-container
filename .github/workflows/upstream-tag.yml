@@ -1,28 +1,29 @@
 name: Upstream dsh tag watch
 
 # 上游 dsh 的 dsh-v* tag 监视(Dependabot 没有"监视另一个仓库 git tag"的生态)。
-# 每 3 小时对照 GitHub API:
+# 每 30 分钟(5/35 分, 错开整点拥塞)对照 GitHub API:
 #
-#   - 上游出现本仓库尚未镜像的新 tag → 开 tracker issue, 并(配置了 RELEASE_PAT 时)
-#     在 main 的 HEAD 上创建同名 tag 推上去 —— 这个 push 就是发布触发源, 发布
-#     流水线 publish.yml 会跑 light → 双架构构建 → smoke → Release。
+#   - 上游出现本仓库尚未镜像的更新 tag → 开 tracker issue(同一窗口内被"只发最新"
+#     策略跳过的中间 tag 也列出 backfill 命令), 并(配置了 RELEASE_PAT 时)在 main
+#     的 HEAD 上创建最新 tag 推上去 —— 这个 push 就是发布触发源, 发布流水线
+#     publish.yml 会跑 light → 双架构构建 → smoke → Release。
 #   - 没有 PAT 时只留言手动命令(`git tag ... && git push ...`), 不自动发。
-#   - 24 小时内该 tag 已经失败过一次发布 → 不重复建 tag, 只留言(避免每 3 小时
+#   - 24 小时内该 tag 已经失败过一次发布 → 不重复建 tag, 只留言(避免每 30 分钟
 #     重跑一次双架构构建)。
 #   - 已跟上上游 → 关闭 tracker issue(以 GitHub Release 是否存在为准);
 #     并对最新 tag 做发布健康检查: 没有 Release 就开/留
-#     "Release pipeline not published: <tag>" issue, 成功后自动关闭。
+#     "Release pipeline not published: <tag>" issue, 成功后自动关闭。发布仍在
+#     排队/运行、或 tag 刚创建(push 到 run 创建有 2-6 分钟延迟)时跳过检查,
+#     避免 30 分钟节奏下的误报。
 #
 # 本文件只做"发现 + 建 tag + 报状态", 不构建、不发布。
 
 on:
   schedule:
-    # Actions 的 schedule 是尽力而为, 实测比名义时间晚 4-9 小时; 8 次/天把
-    # 发现延迟压到 ~7-12 小时。
-    - cron: "0 */3 * * *"
+    # Actions 的 schedule 是尽力而为且整点最拥塞; 每 30 分钟一次并错开整点
+    # (5/35 分), 48 次/天, 单次约 15 秒。
+    - cron: "5,35 * * * *"
   workflow_dispatch:
-  push:
-    tags: ['dsh-v*']
 
 permissions:
   contents: write # 创建/推送 tag(PAT 缺失时不会用到)
@@ -40,7 +41,7 @@ jobs:
   watch:
     name: Compare newest dsh-v* tags
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -53,10 +54,19 @@ jobs:
       - name: Compare tags, tag the new release, report status
         env:
           RELEASE_PAT: ${{ secrets.RELEASE_PAT }}
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           list_tags() { gh api --paginate "repos/$1/tags?per_page=100" --jq '.[].name'; }
+          # 只查 publish.yml 的运行记录(比拉全部 workflow runs 小), 供健康检查
+          # 与失败退避共用。调用方必须处理失败, 不能把"读不到 runs"当成"没有
+          # 失败", 否则 30 分钟一次会自动重跑双架构构建。
+          publish_runs() {
+            gh api "repos/$SELF_REPO/actions/workflows/publish.yml/runs?per_page=100" 2>/dev/null
+          }
+          latest_run() { # <tag> <runs-json> -> compact JSON or empty
+            jq -c --arg tag "$1" \
+              '[.workflow_runs[]? | select(.head_branch == $tag)] | sort_by(.created_at) | last // empty' <<<"$2"
+          }
 
           upstream_tags="$(list_tags "$UPSTREAM_REPO")"
           self_tags="$(list_tags "$SELF_REPO")"
@@ -64,28 +74,120 @@ jobs:
           upstream_tag="$(jq -r '.upstream' <<<"$comparison")"
           self_tag="$(jq -r '.self' <<<"$comparison")"
           up_newer="$(jq -r '.upNewer' <<<"$comparison")"
+          skipped_tags="$(jq -r '.skipped[]?' <<<"$comparison")"
+          missing_tags="$(jq -r '.missing[]?' <<<"$comparison")"
 
           echo "upstream newest: ${upstream_tag:-<none>} / this repo: ${self_tag:-<none>}"
+          [ -z "$skipped_tags" ] || echo "skipped intermediate tag(s) in this window: $(tr '\n' ' ' <<<"$skipped_tags")"
+          [ -z "$missing_tags" ] || echo "missing upstream tag(s) in the recent window: $(tr '\n' ' ' <<<"$missing_tags")"
 
-          issues="$(gh issue list --state open --limit 100 --json number,title --jq '.[] | "\(.number)\t\(.title)"')"
+          issues="$(gh issue list --state open --limit 100 --json number,title,createdAt \
+            --jq '.[] | [.number, .title, .createdAt] | @tsv')"
           find_issue() { # <title> -> number
-            local want="$1" line
-            while IFS= read -r line; do
-              [ -n "$line" ] || continue
-              if [ "${line#*$'\t'}" = "$want" ]; then printf '%s' "${line%%$'\t'*}"; return 0; fi
+            local want="$1" num title created
+            while IFS=$'\t' read -r num title created; do
+              [ -n "$num" ] || continue
+              if [ "$title" = "$want" ]; then printf '%s' "$num"; return 0; fi
+            done <<<"$issues"
+            return 0
+          }
+          find_issue_created() { # <title> -> createdAt
+            local want="$1" num title created
+            while IFS=$'\t' read -r num title created; do
+              [ -n "$num" ] || continue
+              if [ "$title" = "$want" ]; then printf '%s' "$created"; return 0; fi
             done <<<"$issues"
             return 0
           }
 
-          tracker_title="New upstream dsh release available: $upstream_tag"
           health_title="Release pipeline not published: $self_tag"
+          open_health_issue() { # <run url or none>
+            local run_url="$1" num body
+            body="$(printf '%s\n' \
+              "The newest tag is \`$self_tag\`, but it has **no GitHub Release** — the publish pipeline did not finish." \
+              "" \
+              "Latest tag-push \`publish.yml\` run: $run_url" \
+              "" \
+              "Diagnose with:" \
+              "" \
+              '    gh run view <run-id> --log-failed' \
+              '    gh run download <run-id> -n smoke-diagnostic-amd64 -D ./diag' \
+              "" \
+              "If the tag was removed by the failure cleanup, re-push it after fixing the cause:" \
+              "" \
+              "    git tag -f $self_tag <fixed-commit> && git push -f origin $self_tag" \
+              "" \
+              "To rebuild this tag (or create its missing Release) through the latest-safe dispatch:" \
+              "" \
+              "    gh workflow run publish.yml --repo $SELF_REPO -f tag=$self_tag -f backfill=true" \
+              "" \
+              "This issue closes automatically once the tag has a Release.")"
+            num="$(find_issue "$health_title")"
+            if [ -n "$num" ]; then
+              # 保留同一个 issue, 但刷新 latest run 链接。
+              gh issue edit "$num" --body "$body" >/dev/null || true
+            else
+              gh issue create --title "$health_title" --body "$body" >/dev/null
+            fi
+          }
+          ensure_tracker_issue() { # <tag> <newest|skipped>
+            local tag="$1" kind="$2" title body_file created
+            title="New upstream dsh release available: $tag"
+            issue_num="$(find_issue "$title")"
+            if [ -n "$issue_num" ]; then
+              echo "tracker issue #$issue_num already tracks $tag"
+              return 0
+            fi
+            body_file="$RUNNER_TEMP/tracker-issue-$tag.md"
+            {
+              printf '%s\n' \
+                "Upstream published [\`$tag\`](https://github.com/$UPSTREAM_REPO/releases/tag/$tag), which this repository has not mirrored yet." \
+                "" \
+                "| | tag |" \
+                "|---|---|" \
+                "| upstream | \`$tag\` |" \
+                "| this repo | \`${self_tag:-none}\` |" \
+                ""
+              if [ "$kind" = "skipped" ]; then
+                printf '%s\n\n' "This tag was skipped because the watcher auto-releases only the newest upstream tag (\`${upstream_tag}\`) in each poll window. Backfill it with:"
+                printf '%s\n\n' "    gh workflow run publish.yml --repo $SELF_REPO -f tag=$tag -f backfill=true"
+                printf '%s\n' "A backfill creates the missing tag, runs the same build + smoke gate, and never moves \`:latest\` or the GitHub Release \"Latest\" unless the tag is actually the newest. This issue closes automatically once the tag has a Release."
+              else
+                printf '%s\n' \
+                  "Compare: https://github.com/$UPSTREAM_REPO/compare/${self_tag:-$tag}...$tag" \
+                  "" \
+                  "Publishing is driven by the tag itself:" \
+                  "" \
+                  "    git tag $tag <commit>" \
+                  "    git push origin $tag" \
+                  "" \
+                  "The publish workflow then runs the static gates, builds both architectures by digest, smoke-tests them, and merges the multi-arch image + GitHub Release."
+                if [ -n "$skipped_tags" ]; then
+                  printf '\n%s\n\n' "Also published upstream in this window and skipped by the newest-only policy:"
+                  while IFS= read -r skipped; do
+                    [ -n "$skipped" ] || continue
+                    printf '%s\n' "- \`$skipped\` — backfill: \`gh workflow run publish.yml --repo $SELF_REPO -f tag=$skipped -f backfill=true\`"
+                  done <<<"$skipped_tags"
+                  printf '\n%s\n' "A backfill creates the missing tag, runs the same build + smoke gate, and never moves \`:latest\` or the GitHub Release \"Latest\" unless the tag is actually the newest."
+                fi
+              fi
+            } > "$body_file"
+            if ! created="$(gh issue create --title "$title" --body-file "$body_file" --label upstream-dsh 2>/dev/null)"; then
+              if ! created="$(gh issue create --title "$title" --body-file "$body_file")"; then
+                echo "failed to open tracker issue for $tag" >&2
+                return 1
+              fi
+            fi
+            issue_num="$(printf '%s' "$created" | grep -oE '[0-9]+$' || true)"
+            [ -n "$issue_num" ] || { echo "tracker issue for $tag returned no number: '$created'" >&2; return 1; }
+            echo "opened tracker issue #$issue_num for $tag"
+          }
 
           if [ "$up_newer" != "true" ]; then
             # 已跟上上游: 该 tag 有 Release 就关 tracker issue。
             closed=0
-            while IFS= read -r line; do
-              [ -n "$line" ] || continue
-              num="${line%%$'\t'*}"; ititle="${line#*$'\t'}"
+            while IFS=$'\t' read -r num ititle _created; do
+              [ -n "$num" ] || continue
               case "$ititle" in
                 "New upstream dsh release available: "*)
                   tag="${ititle#New upstream dsh release available: }"
@@ -99,36 +201,73 @@ jobs:
               esac
             done <<<"$issues"
 
-            # 健康检查: 最新 tag 没有 Release ⇒ 发布没完成。push 触发时跳过(发布
-            # 要跑 ~25 分钟, 立即判定会误报), 交给下一次 cron。
-            if [ "$EVENT_NAME" != "push" ] && [ -n "$self_tag" ]; then
+            # 最新版已发布、但上一窗口跳过的 tag 还没镜像: 保留/补开 tracker
+            # issue(直到它真的有 Release), 否则它会随着最新版的 issue 一起消失。
+            if [ -n "$missing_tags" ]; then
+              while IFS= read -r missed; do
+                [ -n "$missed" ] || continue
+                ensure_tracker_issue "$missed" skipped \
+                  || echo "warning: could not open tracker issue for missed $missed" >&2
+              done <<<"$missing_tags"
+            fi
+
+            # 健康检查: 最新 tag 没有 Release ⇒ 发布没完成。发布要跑 ~20 分钟,
+            # 且 push/重推 到 publish run 创建有 2-6 分钟延迟; 发布进行中、或仓库
+            # 刚被 push 过时跳过, 避免 30 分钟节奏下误报。
+            if [ -n "$self_tag" ]; then
               health_num="$(find_issue "$health_title")"
               if gh release view "$self_tag" >/dev/null 2>&1; then
                 if [ -n "$health_num" ]; then
                   gh issue close "$health_num" --comment \
                     "\`$self_tag\` now has a GitHub Release; the publish pipeline completed." >/dev/null || true
                 fi
+              elif ! runs_json="$(publish_runs)" || [ -z "$runs_json" ]; then
+                # runs API 抖动时不要误报, 也不要把失败当成 0 次失败。
+                echo "health check: cannot list publish runs; skipping"
               else
-                run_url="$(gh api "repos/$SELF_REPO/actions/runs?per_page=50" 2>/dev/null \
-                  | jq -r --arg tag "$self_tag" \
-                      '[.workflow_runs[]? | select(.path == ".github/workflows/publish.yml" and .head_branch == $tag)]
-                       | sort_by(.created_at) | last | .html_url // "none"' 2>/dev/null || echo none)"
-                if [ -z "$health_num" ]; then
-                  gh issue create --title "$health_title" --body "$(printf '%s\n' \
-                    "The newest tag is \`$self_tag\`, but it has **no GitHub Release** — the publish pipeline did not finish." \
-                    "" \
-                    "Latest \`publish.yml\` run: $run_url" \
-                    "" \
-                    "Diagnose with:" \
-                    "" \
-                    '    gh run view <run-id> --log-failed' \
-                    '    gh run download <run-id> -n smoke-diagnostic-amd64 -D ./diag' \
-                    "" \
-                    "If the tag was removed by the failure cleanup, re-push it after fixing the cause:" \
-                    "" \
-                    "    git tag -f $self_tag <fixed-commit> && git push -f origin $self_tag" \
-                    "" \
-                    "This issue closes automatically once the tag has a Release.")" >/dev/null
+                run="$(latest_run "$self_tag" "$runs_json")"
+                run_status="$(jq -r '.status // empty' <<<"${run:-null}")"
+                run_url="$(jq -r '.html_url // "none"' <<<"${run:-null}")"
+                global_status="$(jq -r '[.workflow_runs[]?] | sort_by(.created_at) | last | .status // empty' <<<"$runs_json")"
+                pushed_at="$(gh api "repos/$SELF_REPO" --jq .pushed_at 2>/dev/null || true)"
+                tag_created="$(find_issue_created "New upstream dsh release available: $self_tag")"
+                push_recent=false
+                if [ -n "$pushed_at" ] && [ "$(date -u -d "$pushed_at" +%s)" -gt "$(date -u -d '15 minutes ago' +%s)" ]; then
+                  push_recent=true
+                fi
+                tracker_recent=false
+                if [ -n "$tag_created" ] && [ "$(date -u -d "$tag_created" +%s)" -gt "$(date -u -d '15 minutes ago' +%s)" ]; then
+                  tracker_recent=true
+                fi
+                report=false
+                wait_reason=""
+                if [ -n "$global_status" ] && [ "$global_status" != "completed" ]; then
+                  wait_reason="a publish workflow run is $global_status"
+                elif [ -n "$run" ] && [ "$run_status" != "completed" ]; then
+                  wait_reason="publish run for $self_tag is $run_status"
+                elif [ -n "$run" ]; then
+                  if [ "$push_recent" = true ]; then
+                    wait_reason="repository was pushed within 15 minutes; a retry run may still be queued"
+                  elif [ "$tracker_recent" = true ]; then
+                    wait_reason="tag tracker issue created at $tag_created; a run may still be queued"
+                  else
+                    report=true
+                  fi
+                else
+                  # 没有 publish run: 手工推 tag 或刚重推时, run 创建有 2-6 分钟
+                  # 延迟; watcher 自己建的 tag 在 push 前会先开 tracker issue。
+                  if [ "$push_recent" = true ]; then
+                    wait_reason="repository was pushed within 15 minutes; publish run may still be queued"
+                  elif [ "$tracker_recent" = true ]; then
+                    wait_reason="tag tracker issue created at $tag_created; publish run may still be queued"
+                  else
+                    report=true
+                  fi
+                fi
+                if [ "$report" = true ]; then
+                  open_health_issue "$run_url"
+                else
+                  echo "health check: waiting for $self_tag ($wait_reason); skipping"
                 fi
               fi
             fi
@@ -137,46 +276,37 @@ jobs:
           fi
 
           # ---- 上游有新 tag ----
-          issue_num="$(find_issue "$tracker_title")"
-          if [ -z "$issue_num" ]; then
-            body="$(printf '%s\n' \
-              "Upstream published [\`$upstream_tag\`](https://github.com/$UPSTREAM_REPO/releases/tag/$upstream_tag), which this repository has not mirrored yet." \
-              "" \
-              "| | tag |" \
-              "|---|---|" \
-              "| upstream | \`$upstream_tag\` |" \
-              "| this repo | \`${self_tag:-none}\` |" \
-              "" \
-              "Compare: https://github.com/$UPSTREAM_REPO/compare/${self_tag:-$upstream_tag}...$upstream_tag" \
-              "" \
-              "Publishing is driven by the tag itself:" \
-              "" \
-              "    git tag $upstream_tag <commit>" \
-              "    git push origin $upstream_tag" \
-              "" \
-              "The publish workflow then runs the static gates, builds both architectures by digest, smoke-tests them, and merges the multi-arch image + GitHub Release.")"
-            if ! created="$(gh issue create --title "$tracker_title" --body "$body" --label upstream-dsh 2>/dev/null)"; then
-              created="$(gh issue create --title "$tracker_title" --body "$body")"
-            fi
-            issue_num="$(printf '%s' "$created" | grep -oE '[0-9]+$' || true)"
-            echo "opened tracker issue #$issue_num for $upstream_tag"
-          else
-            echo "tracker issue #$issue_num already tracks $upstream_tag"
+          ensure_tracker_issue "$upstream_tag" newest
+          newest_issue_num="$issue_num"
+          if [ -n "$skipped_tags" ]; then
+            # 被跳过的中间 tag 各自保留一个 tracker issue, 直到它真有 GitHub
+            # Release 才关闭 —— 否则最新版一发, 漏掉的 tag 就随 issue 一起消失了。
+            while IFS= read -r skipped; do
+              [ -n "$skipped" ] || continue
+              ensure_tracker_issue "$skipped" skipped \
+                || echo "warning: could not open tracker issue for skipped $skipped" >&2
+            done <<<"$skipped_tags"
           fi
+          issue_num="$newest_issue_num"
 
           if [ -z "${RELEASE_PAT:-}" ]; then
             echo "RELEASE_PAT is not configured; leaving the manual command on issue #$issue_num"
             exit 0
           fi
 
-          # 退避: 24 小时内该 tag 已失败过一次发布 ⇒ 不再自动重推(否则每 3 小时
-          # 重跑一次双架构构建)。人工重推不受影响。
+          # 退避: 24 小时内该 tag 已失败过一次发布 ⇒ 不再自动重推(否则每 30 分钟
+          # 重跑一次双架构构建)。人工重推/backfill 不受影响。
           since="$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
-          recent_failures="$(gh api "repos/$SELF_REPO/actions/runs?per_page=100" 2>/dev/null \
-            | jq -r --arg tag "$upstream_tag" --arg since "$since" \
-                '[.workflow_runs[]?
-                  | select(.path == ".github/workflows/publish.yml" and .head_branch == $tag
-                           and .conclusion == "failure" and .created_at > $since)] | length' 2>/dev/null || echo 0)"
+          if ! runs_json="$(publish_runs)" || [ -z "$runs_json" ]; then
+            echo "cannot list publish runs for $upstream_tag; not auto-tagging (fail-safe)" >&2
+            exit 0
+          fi
+          recent_failures="$(jq -r --arg tag "$upstream_tag" --arg since "$since" \
+            '[.workflow_runs[]?
+              | select(.head_branch == $tag and .created_at > $since
+                       and (.conclusion == "failure" or .conclusion == "cancelled"
+                            or .conclusion == "timed_out" or .conclusion == "startup_failure"
+                            or .conclusion == "action_required"))] | length' <<<"$runs_json")"
           if [ "$recent_failures" != "0" ]; then
             echo "publish failed for $upstream_tag within 24h; not re-tagging (backoff)"
             exit 0

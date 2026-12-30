@@ -83,9 +83,10 @@ redirected to dsh's launch token, and the browser keeps the session cookie from 
 
 dsh is built into the image at `/opt/deepseek-harness` and there is no runtime npm auto-update.
 To run a different dsh version, publish or use an image built from that upstream tag. The build
-accepts any tag you pass, but only the newest upstream tag is verified by the smoke gate: tags
-older than `dsh-v0.2.1-alpha.3` are unverified, and `alpha.1`/`alpha.2` lose settings over
-non-loopback access.
+accepts any tag you pass, but only tags that passed the smoke gate are published: the watcher
+publishes the newest upstream tag automatically and can backfill older tags on demand (see
+[releasing.md](releasing.md)); tags older than `dsh-v0.2.1-alpha.3` that were never published or
+backfilled remain unverified, and `alpha.1`/`alpha.2` lose settings over non-loopback access.
 
 Upgrading from v0.2.x images: those images npm-installed dsh into the persisted volume
 (`~/.local`). PATH is image-first, so the image-provided dsh always wins and the stale copy is

@@ -11,7 +11,8 @@ with Docker/Podman. The published image is the product; the git tag that trigger
 release label.
 
 **The image follows upstream's newest `dsh-v*` tag.** There is no version floor in the build;
-`tests/smoke.sh` decides which tags may be published.
+`tests/smoke.sh` decides which tags may be published. A missed intermediate tag can be backfilled
+explicitly through the latest-safe `publish.yml` dispatch.
 
 - **`README.md` is the single source of truth**; `README.zh.md` must mirror its structure exactly: heading,
   link and code-fence counts equal, prose translated only, never code, commands, URLs, env vars or paths.
@@ -25,7 +26,7 @@ release label.
 | `Containerfile` | Image build: Debian slim base, Node 24 + pnpm, static `landlock-run`, image-owned rust/uv toolchain, podman/crun/Caddy/gh, baked agent CLI + diagnostics tools, source-built dsh (`/opt/deepseek-harness`), entrypoint |
 | `container/` | `entrypoint.sh`, the `dsh-web` supervisor, `dsh-restart.sh`, `healthcheck.sh`, `proxy-auth.mts` + `proxy-auth-brand.mts` (the proxy login page and session check, TypeScript, a separate process), and `plugin/`: the single in-process adaptation point (launch token, hidden settings-document button, Plugins card; no build-time post-processing) |
 | `tests/` | `smoke.sh` (**the only heavy gate**, fails closed), `validate-static.sh` (single-source light gate), `validate-docs.py`, `plugin-unit.mjs`, `proxy-auth-unit.mts`, the shared semver helpers |
-| `.github/workflows/` | `ci.yml` (light gate + heavy admission), `smoke.yml` (**the only heavy gate**; never tags, pushes, comments, or writes the repository), `publish.yml` (`push: tags: ['dsh-v*']` is the **only** release trigger), `upstream-tag.yml` (watcher), `maintenance.yml` |
+| `.github/workflows/` | `ci.yml` (light gate + heavy admission), `smoke.yml` (**the only heavy gate**; never tags, pushes, comments, or writes the repository), `publish.yml` (`push: tags: ['dsh-v*']` is the **only** automatic release trigger; `workflow_dispatch` repairs or backfills), `upstream-tag.yml` (30-minute watcher), `maintenance.yml` |
 | `docs/`, `examples/` | User-facing guides (English) and the Compose/Quadlet deployment examples; per-file roles in [docs/development.md](docs/development.md#directory-structure) |
 
 **Never prune untagged image versions with `actions/delete-package-versions`**: a multi-arch image keeps
@@ -116,20 +117,27 @@ follow its [update protocol](docs/upstream-contract.md#update-protocol) (documen
 
 - **Identity lives in the tag name, and nowhere else**: the watcher creates the tag at the tip of `main`
   (`git tag "$upstream_tag" "$main_sha"`), named identically to the upstream tag and only when newer than this
-  repository's newest; `publish.yml` passes `DSH_TAG`/`BUILD_VERSION` from the guard's resolved `tag`, so the
-  `Containerfile` checks out that exact tag and provenance/OCI label carry it (never the literal `latest`);
-  `tests/smoke.sh --expect-dsh-tag` asserts that chain before anything is merged.
+  repository's newest; a `backfill=true` dispatch creates a missing older tag at the dispatched `main`
+  commit only after smoke passes. `publish.yml` passes `DSH_TAG`/`BUILD_VERSION` from the guard's resolved
+  `tag`, so the `Containerfile` checks out that exact tag and provenance/OCI label carry it (never the
+  literal `latest`); `tests/smoke.sh --expect-dsh-tag` asserts that chain before anything is merged.
 - **The commit carries no identity, and neither does the build**: two tags may point at the same commit (each
   publish builds from its own `DSH_TAG` and merges under its own `:<tag>`, so concurrent publishes race safely);
-  only the newest upstream tag is tagged here, so intermediate upstream releases never get an image (intended).
+  the watcher tags only the newest upstream tag; intermediate tags in the same window get their own tracker
+  issues for explicit latest-safe backfill (`publish.yml` with `backfill=true`) and stay open until the tag has
+  a Release (a bounded recent-window check keeps already-skipped tags visible after the newest release).
 - **Version policy: build upstream's newest tag and let `tests/smoke.sh` decide.** There is deliberately no
   version floor; `tests/semver.mjs` is the only tag ordering (shared by the `latest` default, the watcher and the
-  publish guard), so a contract break is a smoke red with a diagnostic. Older tags are unverified:
-  `dsh-v0.2.1-alpha.1`/`alpha.2` lose settings over non-loopback access (no `__DSH_TRANSPORT__` row injected).
+  publish guard), so a contract break is a smoke red with a diagnostic. Backfilled older tags pass the same
+  smoke gate; other older tags are unverified: `dsh-v0.2.1-alpha.1`/`alpha.2` lose settings over non-loopback
+  access (no `__DSH_TRANSPORT__` row injected).
+- **`latest` follows semver, not publish time**: `:latest` and the GitHub Release "Latest" move only when the
+  published tag is the semver-newest `dsh-v*`; a repair or backfill of an older tag leaves both untouched, and
+  `publish.yml` asserts that for `:latest`, the merged manifest, and the Release.
 - One accepted ambiguity: the `:<commit-sha>` alias comes from the release commit, so releases from the same
   commit share it and the newer one takes it. Do not redesign the alias without a user decision.
 
-Image tags, gates, repair dispatch, release notes: [docs/releasing.md](docs/releasing.md).
+Image tags, gates, repair/backfill dispatch, release notes: [docs/releasing.md](docs/releasing.md).
 
 ## Push & release discipline
 
@@ -193,8 +201,7 @@ just lint / lint-workflows         # tests/validate-static.sh --no-runtime / act
 ```
 
 `just lint` runs the same gate as CI minus the docker/systemd-only compose/quadlet checks and needs `shellcheck`
-locally plus, on the first run, the npm registry for the TypeScript pair (both fail loudly). Releasing is tag-driven: a `dsh-v*` push only, and `workflow_dispatch` repairs a
-tag; see [docs/releasing.md](docs/releasing.md).
+locally plus, on the first run, the npm registry for the TypeScript pair (both fail loudly). Releasing is tag-driven: a `dsh-v*` push is the automatic path, and `workflow_dispatch` repairs an existing tag or backfills a missed one; see [docs/releasing.md](docs/releasing.md).
 
 ## Validation checklist before committing
 

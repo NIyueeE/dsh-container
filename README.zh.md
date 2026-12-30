@@ -43,7 +43,7 @@ sudo systemctl enable --now dsh.service
 | 工具链 | Node.js 24 LTS、pnpm、uv、Rust/cargo(含 rustfmt/clippy)、git + git-lfs、build-essential + musl-tools、Caddy、podman + crun、gh、yq,均为镜像持有的真实二进制,随镜像升级 |
 | agent 常用工具 | ripgrep、fd、python3、zip/unzip、tmux、sqlite3、ssh、编辑器、`jq`,外加一组诊断工具(dig/nc/socat/strace/nft),全部烘干进系统层,全新容器开箱即用;完整清单与持久化规则见 [docs/tools.md](docs/tools.md) |
 | 嵌套容器 | 容器内(rootless)podman 已预配置 `XDG_RUNTIME_DIR`、subuid/subgid 与网络/sysctl 默认值;宿主运行时需允许非特权用户命名空间 + `/dev/fuse` + `/dev/net/tun`,且不得对容器的 `/proc` 加 masked/只读子挂载(`--security-opt unmask=ALL`、Quadlet `Unmask=ALL`、Docker `systempaths=unconfined`);嵌套容器内的资源限制(`--memory`/`--cpus`)不生效(cgroup v2 约束);见 [docs/in-container-podman.md](docs/in-container-podman.md) |
-| dsh | 从官方源码 tag 构建至 `/opt/deepseek-harness`(`DSH_TAG` 可钉版本;`latest` 构建上游最新 tag,这也是 smoke 门唯一验证的版本);运行期无自动更新 |
+| dsh | 从官方源码 tag 构建至 `/opt/deepseek-harness`(`DSH_TAG` 可钉版本;`latest` 构建上游最新 tag,所有发布的 tag(包括显式补发的旧版本)都经过 smoke 门);运行期无自动更新 |
 | 暴露方式 | Caddy 反向代理(`0.0.0.0:3081` → dsh 的 `127.0.0.1:3080`);保留浏览器 `Host`/`Origin`,首次访问重定向到 dsh 的登录 token,并保留可选的账号密码登录页 |
 | 守护 | `dsh web` 退出自动重启;`docker exec dsh dsh-restart` 手动重启 |
 | 远程兼容 | 一个容器适配插件(`container/plugin/`,经 `dsh --patch` 挂载):把 dsh 的 launch token 写给代理登录重定向(浏览器自己持有会话 cookie)、无桌面环境下隐藏"打开配置文件"按钮(`describe` 报告无本地文档),并在插件页注册内置卡片 |

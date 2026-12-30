@@ -27,7 +27,7 @@ tests/
   semver.mjs             # shared semver key for dsh-v* tags
   newest-upstream.mjs    # newest dsh-v* tag from stdin (shared key; the Containerfile's `latest` default)
   newest-tag.mjs         # semver-aware "is this the newest dsh-v* tag" helper (publish downgrade guard)
-  compare-tags.mjs       # upstream-vs-this-repo newest-tag comparison for the watcher and CI
+  compare-tags.mjs       # upstream-vs-this-repo tag comparison (newest + skipped tags) for the watcher and CI
 docs/
   deployment.md          # deployment & maintenance guide (Compose, Quadlet, updates, offline)
   remote-access.md       # exposure modes, TLS reverse proxies, account sign-in
@@ -43,10 +43,10 @@ justfile                 # build / debug / restart / test / lint recipes
 .github/
   dependabot.yml         # Dependabot: weekly github-actions updates only (moving base image is intentional)
 .github/workflows/
-  ci.yml                 # light gate (static) on push/PR; heavy gate on main when the diff hits the runtime surface
+  ci.yml                 # light gate (static, cached TypeScript toolchain) on push/PR; heavy gate on main when the diff hits the runtime surface
   smoke.yml              # the only heavy gate: builds/pulls both architectures and runs tests/smoke.sh
-  publish.yml            # tag-triggered publish: guard -> light -> build matrix (both arches by digest) -> digest refs -> smoke -> Release; plus a manual repair dispatch for an existing tag
-  upstream-tag.yml       # 3-hourly watcher: opens the tracker issue and pushes the tag (RELEASE_PAT)
+  publish.yml            # tag-triggered publish: guard -> light -> build matrix (both arches by digest) -> digest refs -> smoke -> Release; plus manual repair (existing tag) and latest-safe backfill dispatches
+  upstream-tag.yml       # 30-min watcher: reports skipped tags + publish health, opens the tracker issue and pushes the tag (RELEASE_PAT)
   maintenance.yml        # weekly cache + multi-arch-aware image version cleanup, then a resolve check
   pat-trigger-probe.yml  # on-demand verification that RELEASE_PAT's push triggers workflows
 ```
@@ -141,8 +141,8 @@ Two gates, defined once each and reused everywhere:
   every push to `main`, every pull request, and as part of every publish. It never builds an image.
 - heavy (`smoke.yml`): builds or pulls both architectures and runs `tests/smoke.sh` on each. Runs on
   `main` pushes only when the diff touches the runtime surface (`Containerfile`, `container/**`,
-  `tests/smoke.sh`, `.github/workflows/smoke.yml`), and on every publish. A diff that cannot be
-  computed forces the heavy gate; PRs never run it. The workflow validates that the two image
+  `tests/smoke.sh`, `tests/semver.mjs`, `tests/newest-upstream.mjs`, `.github/workflows/smoke.yml`),
+  and on every publish. A diff that cannot be computed forces the heavy gate; PRs never run it. The workflow validates that the two image
   inputs are both empty (build) or both immutable `@sha256:` references (pull) before any runner
   starts building; there is no single-architecture mode.
 

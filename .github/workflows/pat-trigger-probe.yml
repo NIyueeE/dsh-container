@@ -22,8 +22,8 @@ name: PAT trigger probe
 # 带权限则接受。这一步能把"token 缺权限"和"别的怪异问题"区分开, 不用猜。
 #
 # FAIL 时探针 tag 留在仓库里便于排查(修好 PAT 后删除即可); 成功时零残留。
-# tag 名带 run_id, 重复 dispatch 互不干扰, 也不会命中 publish.yml/upstream-tag.yml
-# 的 dsh-v* 过滤器。
+# tag 名带 run_id, 重复 dispatch 互不干扰, 也不会命中 publish.yml 的 dsh-v*
+# 过滤器。
 
 on:
   workflow_dispatch:

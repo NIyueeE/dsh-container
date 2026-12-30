@@ -1,14 +1,19 @@
 name: Publish
 
-# 发布流水线。两个入口:
+# 发布流水线。三个入口:
 #   - push dsh-v* tag: 正常发布(唯一自动路径)。降级守卫拒绝"比现有最新更旧"的 tag。
 #   - workflow_dispatch + tag 输入: 手动修复(repair)。只允许指定一个已存在的 dsh-v* tag,
 #     显式跳过降级判定, 用该 tag 自己的 commit 重建, 只重新合并 :<tag> 与 :<sha>;
 #     不碰 latest(除非这个 tag 本来就是最新)、不改 Release、失败也不删 git tag。
 #     用途: 镜像 tag 被误删/清坏之后, 从上游同一个 commit 把这一版重新造出来。
+#   - workflow_dispatch + tag + backfill=true: 补发漏掉的旧版本。tag 本仓库还没有时,
+#     在本次 dispatch 的 main commit 上补建(只接受上游真实存在的 tag), 走同一套构建 +
+#     smoke, 合并 :<tag>/:<sha>, 创建/更新 Release 并关闭 tracker issue; 只要它不是
+#     最新, 就不动 :latest 和 Release "Latest"。tag 已存在时等价于 repair + 创建缺失的
+#     Release, 因此失败后可以原样重试。
 #
 # 门禁顺序: guard(降级/幂等) → light(静态, 复用 ci.yml) → 双架构构建(按 digest 推送)
-#           → smoke(复用 smoke.yml, 双架构, 唯一重门) → 合并 manifest + Release(push 时)。
+#           → smoke(复用 smoke.yml, 双架构, 唯一重门) → 合并 manifest + Release(push/backfill)。
 # 失败: 镜像标签尚未产生的, 删除远端 tag(不留孤儿); 已产生的保留 tag 并报告。
 #
 # smoke 测试的就是随后要合并的两个 digest —— 测试物即发布物。
@@ -19,9 +24,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '已存在的 dsh-v* tag(手动降级修复: 用它的 commit 重建并重新合并 :<tag>/:<sha>)'
+        description: 'dsh-v* tag: repair(默认)用已存在的 tag; backfill=true 可补发本仓库缺失但上游存在的旧 tag'
         required: true
         type: string
+      backfill:
+        description: '补发漏掉的旧 tag: 缺失时在 dispatch 的 main commit 建 tag, 构建 + smoke, 合并且创建 Release; 不改 :latest / Release Latest(除非它就是最新)'
+        required: false
+        type: boolean
+        default: false
 
 # 发布串行: latest 归属与 tag 清理都不能并发判定。
 concurrency:
@@ -45,10 +55,11 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
       sha: ${{ steps.resolve.outputs.sha }}
       refused: ${{ steps.resolve.outputs.refused }}
+      create_tag: ${{ steps.resolve.outputs.create_tag }}
+      release: ${{ steps.resolve.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Resolve and guard
@@ -58,12 +69,19 @@ jobs:
           REPO: ${{ github.repository }}
           NEW_TAG: ${{ inputs.tag || github.ref_name }}
           TRIGGER: ${{ github.event_name }}
+          BACKFILL: ${{ inputs.backfill || 'false' }}
+          REF: ${{ github.ref }}
         run: |
           set -euo pipefail
           image="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
           version="${NEW_TAG#dsh-v}"
           [[ "$NEW_TAG" =~ ^dsh-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
             || { echo "unsupported tag: '$NEW_TAG' (expected dsh-vX.Y.Z[-prerelease])" >&2; exit 1; }
+
+          mode=push
+          if [ "$TRIGGER" = "workflow_dispatch" ]; then
+            if [ "${BACKFILL:-false}" = "true" ]; then mode=backfill; else mode=repair; fi
+          fi
 
           # 记录 tag 当前指向的 commit(注解 tag 需解引用)。
           # 不做"发布过就跳过"的短路: Release 挂在 tag 名下, 无法区分"同一 commit
@@ -78,12 +96,29 @@ jobs:
             fi
           fi
 
-          if [ "$TRIGGER" = "workflow_dispatch" ]; then
+          create_tag=false
+          release=false
+          refused=false
+          if [ "$mode" = "backfill" ]; then
+            # 只补发上游真实存在过的 tag, 不凭输入捏造发布身份。
+            gh api "repos/$UPSTREAM_REPO/git/ref/tags/$NEW_TAG" >/dev/null 2>&1 \
+              || { echo "tag '$NEW_TAG' does not exist upstream in $UPSTREAM_REPO" >&2; exit 1; }
+            release=true
+            if [ -n "$tag_sha" ]; then
+              # 上次 backfill 已创建 tag 但后续步骤失败: 用 tag 自己的 commit 重试。
+              sha="$tag_sha"
+            else
+              # 缺 tag 时只在 main 上补建; 否则 tag 会指向任意 dispatch ref。
+              [ "$REF" = "refs/heads/main" ] \
+                || { echo "backfill creates the missing tag at the dispatched commit; dispatch from main or push the tag first" >&2; exit 1; }
+              sha="$(git rev-parse HEAD)"
+              create_tag=true
+            fi
+          elif [ "$mode" = "repair" ]; then
             # 手动 repair: 只认这个 tag 自己的 commit; tag 不存在就失败关闭,
             # 而不是悄悄拿 main 的 HEAD 去构建。
             [ -n "$tag_sha" ] || { echo "tag '$NEW_TAG' does not exist in $REPO" >&2; exit 1; }
             sha="$tag_sha"
-            refused=false
           else
             sha="$(git rev-parse HEAD)"
             # 降级守卫: 只拒绝"比现有最新更旧"的 tag; 同名 tag 允许重发(不带 STRICT)。
@@ -91,6 +126,7 @@ jobs:
               | sed -E 's#.*refs/tags/##' | grep -v '\^{}' | sort -u)"
             newest="$(NEW_TAG="$NEW_TAG" EXISTING="$tags" node tests/newest-tag.mjs)"
             if [ "$newest" = "true" ]; then refused=false; else refused=true; fi
+            release=true
           fi
 
           {
@@ -99,21 +135,27 @@ jobs:
             echo "version=$version"
             echo "sha=$sha"
             echo "refused=$refused"
+            echo "create_tag=$create_tag"
+            echo "release=$release"
           } >> "$GITHUB_OUTPUT"
           {
             echo "### Publish guard"
             echo
             echo "| field | value |"
             echo "|---|---|"
+            echo "| mode | \`$mode\` |"
             echo "| trigger | \`$TRIGGER\` |"
             echo "| tag | \`$NEW_TAG\` |"
             echo "| commit | \`$sha\` |"
             echo "| refused (older than newest) | \`$refused\` |"
+            echo "| create git tag after smoke | \`$create_tag\` |"
+            echo "| create/update Release | \`$release\` |"
             echo "| tag points at | \`${tag_sha:-unknown}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$refused" = true ]; then
             echo "refusing to publish $NEW_TAG: not newer than the newest dsh-v* tag" >&2
             echo "to rebuild it anyway, dispatch this workflow with the tag input (manual repair)" >&2
+            echo "to publish a missed older tag for the first time, dispatch with backfill=true" >&2
             exit 1
           fi
 
@@ -146,7 +188,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # repair 要构建 tag 自己的 commit, 而不是 dispatch 所在的 main。
+          # repair 构建 tag 自己的 commit; backfill 缺 tag 时构建 guard 解析出的 dispatch commit。
           ref: ${{ needs.guard.outputs.sha }}
           persist-credentials: false
 
@@ -247,7 +289,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
-      contents: write # 创建 Release、关闭 tracker issue
+      contents: write # 创建 Release、backfill 补建 tag、关闭 tracker issue
       packages: write # 写入多架构 manifest
       issues: write
     steps:
@@ -263,8 +305,38 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # backfill 的 tag 只在构建 + smoke 都通过后才补建; 先建 tag 再合并镜像,
+      # 避免出现"镜像 tag 已存在但 git tag 不存在"的无锚发布。若之后合并/Release
+      # 失败, tag 会保留(重跑 backfill 用 tag 自己的 commit 续做), 与"真实发布过
+      # 的 tag 不删"一致; build/smoke 失败时则还没有 tag 可清。
+      - name: Create the git tag for a backfilled release
+        if: needs.guard.outputs.create_tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NEW_TAG: ${{ needs.guard.outputs.tag }}
+          SHA: ${{ needs.guard.outputs.sha }}
+        run: |
+          set -euo pipefail
+          existing="$(gh api "repos/$REPO/git/ref/tags/$NEW_TAG" 2>/dev/null || true)"
+          if [ -n "$existing" ]; then
+            existing_sha="$(jq -r '.object.sha' <<<"$existing")"
+            if [ "$(jq -r '.object.type' <<<"$existing")" = "tag" ]; then
+              existing_sha="$(gh api "repos/$REPO/git/tags/$existing_sha" --jq '.object.sha' 2>/dev/null || true)"
+            fi
+            [ "$existing_sha" = "$SHA" ] \
+              || { echo "tag $NEW_TAG already exists at $existing_sha, not $SHA; refusing to publish a mismatched release" >&2; exit 1; }
+            echo "tag $NEW_TAG already exists at $SHA"
+          else
+            gh api --method POST "repos/$REPO/git/refs" \
+              -f ref="refs/tags/$NEW_TAG" -f sha="$SHA" >/dev/null
+            echo "created tag $NEW_TAG at $SHA"
+          fi
+
       # latest 的归属必须在发布这一刻判定(构建期间可能有别的发布跑完)。
+      # 非最新 tag(backfill/repair)不得移动 :latest; 合并前后比较 digest 兜底。
       - name: Merge the multi-arch manifest
+        id: merge
         env:
           IMAGE: ${{ needs.guard.outputs.image }}
           NEW_TAG: ${{ needs.guard.outputs.tag }}
@@ -273,6 +345,8 @@ jobs:
           REF_ARM64: ${{ needs.build-refs.outputs.arm64 }}
         run: |
           set -euo pipefail
+          latest_before="$(docker buildx imagetools inspect "$IMAGE:latest" 2>/dev/null \
+            | sed -n 's/^Digest:[[:space:]]*//p' | head -n1 || true)"
           tags="$(git ls-remote --tags origin 'refs/tags/dsh-v*' \
             | sed -E 's#.*refs/tags/##' | grep -v '\^{}' | sort -u)"
           is_latest="$(NEW_TAG="$NEW_TAG" EXISTING="$tags" node tests/newest-tag.mjs)"
@@ -283,6 +357,14 @@ jobs:
             echo "not the newest tag; leaving :latest untouched" >&2
           fi
           docker buildx imagetools create "${refs[@]}" "$REF_AMD64" "$REF_ARM64"
+          if [ "$is_latest" != "true" ] && [ -n "$latest_before" ]; then
+            latest_after="$(docker buildx imagetools inspect "$IMAGE:latest" 2>/dev/null \
+              | sed -n 's/^Digest:[[:space:]]*//p' | head -n1 || true)"
+            [ "$latest_before" = "$latest_after" ] \
+              || { echo ":latest moved from $latest_before to $latest_after while publishing non-newest $NEW_TAG" >&2; exit 1; }
+            echo ":latest still points at $latest_after"
+          fi
+          echo "is_latest=$is_latest" >> "$GITHUB_OUTPUT"
 
       # 结构断言: 合并后的 manifest 必须同时包含两个平台, 否则不建 Release。
       - name: Assert the merged manifest has both platforms
@@ -303,8 +385,9 @@ jobs:
             || { echo "merged manifest platforms are '$platforms', expected linux/amd64,linux/arm64" >&2; exit 1; }
 
       # repair 不动 Release: 它本来就存在, 而且重建的产物和最初那条 Release 不是同一份。
+      # backfill 需要创建/更新 Release, 并按 is_latest 决定是否动 Release "Latest"。
       - name: Compose release notes
-        if: github.event_name == 'push'
+        if: needs.guard.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           NEW_TAG: ${{ needs.guard.outputs.tag }}
@@ -326,21 +409,37 @@ jobs:
             "$UPSTREAM_REPO" "$NEW_TAG" >> "$body"
 
       - name: Create or update the GitHub Release
-        if: github.event_name == 'push'
+        if: needs.guard.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           TAG: ${{ needs.guard.outputs.tag }}
+          IS_LATEST: ${{ steps.merge.outputs.is_latest }}
         run: |
           set -euo pipefail
+          latest_before="$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>/dev/null || true)"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/release-body.md"
+            if [ "$IS_LATEST" = "true" ]; then
+              gh release edit "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/release-body.md" --latest=true
+            else
+              gh release edit "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/release-body.md"
+            fi
+          elif [ "$IS_LATEST" = "true" ]; then
+            gh release create "$TAG" --title "$TAG" \
+              --notes-file "$RUNNER_TEMP/release-body.md" --generate-notes --latest=true
           else
             gh release create "$TAG" --title "$TAG" \
-              --notes-file "$RUNNER_TEMP/release-body.md" --generate-notes
+              --notes-file "$RUNNER_TEMP/release-body.md" --generate-notes --latest=false
+          fi
+          if [ "$IS_LATEST" != "true" ] && [ -n "$latest_before" ]; then
+            latest_after="$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>/dev/null || true)"
+            [ "$latest_before" = "$latest_after" ] \
+              || { echo "Release Latest moved from $latest_before to $latest_after while publishing non-newest $TAG" >&2; exit 1; }
+            echo "Release Latest remains $latest_after"
           fi
 
       - name: Close the tracker issue
-        if: github.event_name == 'push'
+        if: needs.guard.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.guard.outputs.tag }}
@@ -358,7 +457,8 @@ jobs:
   finalize:
     name: Report failure and clean up the orphan tag
     needs: [guard, light, build, build-refs, smoke, publish]
-    # repair 绝不能删 git tag: 那是真实发布过的版本, 删了就把上游 tag 的唯一指针也弄丢了。
+    # repair/backfill 绝不能删 git tag: 那是真实发布过的版本, 删了就把上游 tag 的
+    # 唯一指针也弄丢了。backfill 的 tag 在 smoke 通过后才创建, 失败时无需清理。
     if: (failure() || cancelled()) && github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15

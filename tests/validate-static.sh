@@ -77,9 +77,24 @@ node --check tests/newest-tag.mjs tests/semver.mjs tests/newest-upstream.mjs tes
 # STRICT: 已存在的同名 tag 不算"更新"(发布守卫用它拒绝重发)。
 [ "$(STRICT=1 NEW_TAG=dsh-v0.2.1 EXISTING=dsh-v0.2.1 node tests/newest-tag.mjs)" = "false" ] \
   || { echo "newest-tag: STRICT accepted an existing tag" >&2; exit 1; }
-# compare-tags: 上游更新的预发布 tag 必须被识别。
-[ "$(UPSTREAM_TAGS=$'dsh-v0.2.2-alpha.1\ndsh-v0.2.1' SELF_TAGS=dsh-v0.2.1-rc.3 node tests/compare-tags.mjs)" = '{"upstream":"dsh-v0.2.2-alpha.1","self":"dsh-v0.2.1-rc.3","upNewer":true}' ] \
-  || { echo "compare-tags: newer upstream tag not detected" >&2; exit 1; }
+# backfill 的 latest 判定: 本仓库还没有这个 tag 时, 只要已有更新的 tag 就绝不能
+# 抢 :latest; 反过来, 补一个确实最新的缺失 tag 时才允许移动。
+[ "$(NEW_TAG=dsh-v0.4.0-rc.2 EXISTING=$'dsh-v0.4.1-alpha.1\ndsh-v0.4.0-rc.1' node tests/newest-tag.mjs)" = "false" ] \
+  || { echo "newest-tag: an older backfill tag would move latest" >&2; exit 1; }
+[ "$(NEW_TAG=dsh-v0.4.2 EXISTING=dsh-v0.4.1-alpha.1 node tests/newest-tag.mjs)" = "true" ] \
+  || { echo "newest-tag: a genuinely newest backfill tag was not recognized" >&2; exit 1; }
+# compare-tags: 上游更新的预发布 tag 必须被识别, 同一窗口内被跳过的中间 tag
+# 也要列出来(否则 dsh-v0.4.0-rc.2 这种漏发不会被发现)。
+[ "$(UPSTREAM_TAGS=$'dsh-v0.2.2-alpha.1\ndsh-v0.2.1' SELF_TAGS=dsh-v0.2.1-rc.3 node tests/compare-tags.mjs)" = '{"upstream":"dsh-v0.2.2-alpha.1","self":"dsh-v0.2.1-rc.3","upNewer":true,"pending":["dsh-v0.2.1","dsh-v0.2.2-alpha.1"],"skipped":["dsh-v0.2.1"],"missing":["dsh-v0.2.1","dsh-v0.2.2-alpha.1"]}' ] \
+  || { echo "compare-tags: newer upstream tag / skipped tag not detected" >&2; exit 1; }
+[ "$(UPSTREAM_TAGS=$'dsh-v0.4.0-rc.1\ndsh-v0.4.0-rc.2\ndsh-v0.4.1-alpha.1' SELF_TAGS=dsh-v0.4.0-rc.1 node tests/compare-tags.mjs)" = '{"upstream":"dsh-v0.4.1-alpha.1","self":"dsh-v0.4.0-rc.1","upNewer":true,"pending":["dsh-v0.4.0-rc.2","dsh-v0.4.1-alpha.1"],"skipped":["dsh-v0.4.0-rc.2"],"missing":["dsh-v0.4.0-rc.2","dsh-v0.4.1-alpha.1"]}' ] \
+  || { echo "compare-tags: missed intermediate tag was not reported" >&2; exit 1; }
+[ "$(UPSTREAM_TAGS=$'dsh-v0.4.0-rc.2\ndsh-v0.4.1-alpha.1' SELF_TAGS=$'dsh-v0.4.0-rc.2\ndsh-v0.4.1-alpha.1' node tests/compare-tags.mjs)" = '{"upstream":"dsh-v0.4.1-alpha.1","self":"dsh-v0.4.1-alpha.1","upNewer":false,"pending":[],"skipped":[],"missing":[]}' ] \
+  || { echo "compare-tags: up-to-date tags were not reported as equal" >&2; exit 1; }
+# 最新版已发布、但上一窗口跳过的中间 tag 仍未镜像: 必须还在 missing 里,
+# 否则 tracker issue 一关就再也没人提醒(rc.2 就是这样被漏掉的)。
+[ "$(UPSTREAM_TAGS=$'dsh-v0.4.0-alpha.3\ndsh-v0.4.0-rc.1\ndsh-v0.4.0-rc.2\ndsh-v0.4.1-alpha.1' SELF_TAGS=$'dsh-v0.4.0-alpha.1\ndsh-v0.4.0-alpha.2\ndsh-v0.4.0-rc.1\ndsh-v0.4.1-alpha.1' node tests/compare-tags.mjs)" = '{"upstream":"dsh-v0.4.1-alpha.1","self":"dsh-v0.4.1-alpha.1","upNewer":false,"pending":[],"skipped":[],"missing":["dsh-v0.4.0-rc.2"]}' ] \
+  || { echo "compare-tags: already-skipped rc.2 was not kept in the missing window" >&2; exit 1; }
 
 echo "== documentation"
 python3 tests/validate-docs.py links
