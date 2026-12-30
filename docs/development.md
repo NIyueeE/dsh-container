@@ -13,7 +13,7 @@ container/
   healthcheck.sh         # container HEALTHCHECK: dsh web + Caddy expected unauthenticated statuses, installed as /usr/local/bin/healthcheck
   proxy-auth.mts         # proxy login page and session check (TypeScript, run by node), installed as /opt/dsh-container-proxy-auth/proxy-auth.mts: a separate process on a unix socket, asked by Caddy's forward_auth when DSH_PROXY_USER + DSH_PROXY_PASSWORD are set
   proxy-auth-brand.mts   # the upstream wordmark and check icon, copied verbatim from ui-primitives (path data unchanged); imported by proxy-auth.mts
-  plugin/                # container-adapt plugin at /opt/dsh-container-plugin: host half (launch-token writer, settings-document button hide) and client half (built-in Plugins page card)
+  plugin/                # container-adapt plugin at /opt/dsh-container-plugin: host half (launch-token writer, settings-document button hide) and client half (built-in Plugins page card); lib/assets holds the README product mark
 examples/
   compose.yaml           # Docker Compose example (pulls the image)
   dsh.container          # systemd Quadlet example (pulls the image)
@@ -29,8 +29,6 @@ tests/
   newest-tag.mjs         # semver-aware "is this the newest dsh-v* tag" helper (publish downgrade guard)
   compare-tags.mjs       # upstream-vs-this-repo tag comparison (newest + skipped tags) for the watcher and CI
 docs/
-  assets/
-    container-adapt-icon-*.svg # README product mark (gray frame, theme-aware whale, blue spark)
   deployment.md          # deployment & maintenance guide (Compose, Quadlet, updates, offline)
   remote-access.md       # exposure modes, TLS reverse proxies, account sign-in
   tools.md               # built-in tools, persistent installs, global agent instructions

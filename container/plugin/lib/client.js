@@ -8,6 +8,12 @@ window.__ModuleLoader__.load({
     const e = React.createElement;
     const NS = "containerAdapt";
     const PROJECT_URL = "https://github.com/NIyueeE/dsh-container";
+    const ICON_LIGHT = typeof require.asset === "function"
+      ? require.asset("plugins/@dsh-container/adapt/assets/container-adapt-icon-light.svg")
+      : "";
+    const ICON_DARK = typeof require.asset === "function"
+      ? require.asset("plugins/@dsh-container/adapt/assets/container-adapt-icon-dark.svg")
+      : "";
     const en = {
       title: "Container adaptation",
       summary: "Container-side login redirect and headless settings.",
@@ -81,6 +87,44 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /**
+     * The Plugins page renders its own fixed artwork for an item; replace it for
+     * this item with the product mark. Scoped to this item so other plugins keep
+     * their artwork. The frame stays gray; the page theme attribute swaps the
+     * dark whale without changing the frame.
+     */
+    function pageIconCss(light, dark) {
+      const hero = '[data-plugin-item-detail="dsh-container"] [class*="_identity"] > [class*="_icon"]';
+      const sidebar = '[data-plugin-item="dsh-container"] [class*="_icon"]';
+      return [
+        `${hero},`,
+        `${sidebar} {`,
+        `  background-image: url("${light}");`,
+        `  background-position: center;`,
+        `  background-repeat: no-repeat;`,
+        `}`,
+        `${hero} { background-size: 36px 36px; }`,
+        `${sidebar} { background-size: 22px 22px; }`,
+        `${hero} > svg,`,
+        `${hero} > img,`,
+        `${sidebar} > svg,`,
+        `${sidebar} > img { display: none; }`,
+        `body[data-ds-dark-theme] ${hero},`,
+        `body[data-ds-dark-theme] ${sidebar} { background-image: url("${dark}"); }`
+      ].join("\n");
+    }
+
+    function installPageIcons(ctx) {
+      if (typeof document === "undefined" || ICON_LIGHT === "") return;
+      ctx.effect(() => {
+        const style = document.createElement("style");
+        style.dataset.dshContainerAdapt = "page-icons";
+        style.textContent = pageIconCss(ICON_LIGHT, ICON_DARK || ICON_LIGHT);
+        document.head.appendChild(style);
+        return () => { style.remove(); };
+      }, "dsh-container-adapt: plugin icons");
+    }
+
     function makeCard(t) {
       return function ContainerAdaptCard({ view }) {
         if (view === "summary") return e("span", null, t("summary"));
@@ -127,6 +171,7 @@ window.__ModuleLoader__.load({
     function apply(ctx) {
       const t = ctx.locale.bind(NS);
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), "dsh-container-adapt: dictionaries");
+      installPageIcons(ctx);
       const Card = makeCard(t);
       ctx.slots.inject("plugins.item", () => ctx.slots.register({
         name: "plugins.item",

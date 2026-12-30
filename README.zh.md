@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/container-adapt-icon-dark.svg">
-  <img src="docs/assets/container-adapt-icon-light.svg" alt="dsh-container 产品标识" width="72" height="72">
+  <source media="(prefers-color-scheme: dark)" srcset="container/plugin/lib/assets/container-adapt-icon-dark.svg">
+  <img src="container/plugin/lib/assets/container-adapt-icon-light.svg" alt="dsh-container 产品标识" width="72" height="72">
 </picture>
 
 # dsh Container Image

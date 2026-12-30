@@ -8,7 +8,8 @@
 //   4. settings/describe 被包裹成 hasDocument:false(settingsController 经 ctx.inject
 //      延迟挂载, 不是插件激活前提);
 //   5. 插件不注册任何 Web 路由(客户端资源由上游自己提供);
-//   6. 客户端 half 真正执行: 注册 dsh.client/plugins.item 卡片并渲染文案。
+//   6. 客户端 half 真正执行: 注册 dsh.client/plugins.item 卡片、注入 item 图标
+//      覆盖样式并渲染文案。
 // 端到端效果(真实 dsh / 真实浏览器)由 tests/smoke.sh 在镜像里断言。
 // 用法: node tests/plugin-unit.mjs
 import assert from 'node:assert/strict'
@@ -99,6 +100,11 @@ const packageFile = new URL('../container/plugin/package.json', import.meta.url)
 const pkg = JSON.parse(await readFile(packageFile, 'utf8'))
 assert.equal(pkg.dsh.client.platform, 'web', 'the client half must declare its web platform')
 assert.equal(pkg.exports['./client'], './lib/client.js', 'the ./client export must point at the client bundle')
+assert.equal(pkg.exports['./assets/*'], './lib/assets/*', 'the product mark assets must be exported')
+for (const asset of ['container-adapt-icon-light.svg', 'container-adapt-icon-dark.svg']) {
+  const svg = await readFile(new URL(`../container/plugin/lib/assets/${asset}`, import.meta.url), 'utf8')
+  assert.match(svg, /^<svg /, `product mark ${asset} is missing or not an SVG`)
+}
 const clientSource = await readFile(new URL('../container/plugin/lib/client.js', import.meta.url), 'utf8')
 assert.match(clientSource, /plugins\.item/, 'the client half must register a plugins.item card')
 assert.match(clientSource, /https:\/\/github\.com\/NIyueeE\/dsh-container/, 'the card must link the project')
@@ -106,8 +112,14 @@ assert.match(clientSource, /https:\/\/github\.com\/NIyueeE\/dsh-container/, 'the
 // 真正执行一次客户端 bundle, 而不是只 grep 字符串: 用最小 module-loader/React
 // 存根跑 registration → factory → apply, 断言卡片注册与页面文案。
 let clientLoaderRegistration
+const injectedStyles = []
+const iconDocument = {
+  createElement: tag => ({ tag, dataset: {}, textContent: '', remove() {} }),
+  head: { appendChild: style => injectedStyles.push(style) },
+}
 runInNewContext(clientSource, {
   window: { __ModuleLoader__: { load(value) { clientLoaderRegistration = value } } },
+  document: iconDocument,
 }, { filename: 'container/plugin/lib/client.js' })
 assert.ok(clientLoaderRegistration !== undefined, 'client bundle must register through __ModuleLoader__')
 assert.equal(clientLoaderRegistration.id, '@dsh-container/adapt', 'client bundle id changed')
@@ -116,10 +128,12 @@ const React = {
     return { type, props, children: children.flat(Infinity) }
   },
 }
-const clientPlugin = clientLoaderRegistration.factory((id) => {
+const clientRequire = (id) => {
   if (id === 'react') return React
   throw new Error(`unexpected client dependency: ${id}`)
-})
+}
+clientRequire.asset = reference => reference
+const clientPlugin = clientLoaderRegistration.factory(clientRequire)
 assert.deepEqual([...clientPlugin.inject], ['slots', 'locale'], 'client plugin inject list changed')
 let clientDictionaries
 let clientCardComponent
@@ -149,6 +163,15 @@ clientPlugin.apply(clientContext)
 assert.equal(clientRegistrationOptions?.id, 'dsh-container', 'card id changed')
 assert.equal(clientRegistrationOptions?.order, 50, 'card order changed')
 assert.equal(clientRegistrationOptions?.label(), '容器适配', 'card label changed')
+assert.equal(injectedStyles.length, 1, 'client must inject its item-icon style once')
+assert.equal(injectedStyles[0].dataset.dshContainerAdapt, 'page-icons', 'icon style marker changed')
+assert.match(injectedStyles[0].textContent, /container-adapt-icon-light\.svg/, 'light product mark missing')
+assert.match(injectedStyles[0].textContent, /container-adapt-icon-dark\.svg/, 'dark product mark missing')
+assert.match(injectedStyles[0].textContent, /data-plugin-item-detail="dsh-container"/, 'hero icon selector changed')
+assert.match(injectedStyles[0].textContent, /data-plugin-item="dsh-container"/, 'sidebar icon selector changed')
+assert.match(injectedStyles[0].textContent, /body\[data-ds-dark-theme\]/, 'dark theme selector missing')
+assert.match(injectedStyles[0].textContent, /background-size: 36px 36px/, 'hero icon size changed')
+assert.match(injectedStyles[0].textContent, /background-size: 22px 22px/, 'sidebar icon size changed')
 const textOf = node => {
   if (typeof node === 'string' || typeof node === 'number') return String(node)
   if (Array.isArray(node)) return node.map(textOf).join('')

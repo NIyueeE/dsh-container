@@ -365,6 +365,13 @@ index_html="$(curl -fsS -b "$cookie_jar" http://127.0.0.1:3081/)" \
 # 这只是发现性断言, 卡片内容由 Playwright/人工预览覆盖。
 [[ "$index_html" == *'"@dsh-container/adapt"'* ]] \
   || die "client half @dsh-container/adapt missing from __DSH_BOOT__"
+# 客户端的 hero/侧栏图标由插件的 package asset 替换; 两条都验证可达, 失败时
+# 样式里的 background-image 会 404 且默认图标已被隐藏, 卡片会缺图标。
+for icon_variant in light dark; do
+  icon_url="http://127.0.0.1:3081/plugins/@dsh-container/adapt/assets/container-adapt-icon-$icon_variant.svg"
+  icon_status="$(curl -sS -b "$cookie_jar" -o /dev/null -w '%{http_code}' "$icon_url")"
+  [ "$icon_status" = "200" ] || die "product mark $icon_variant returned $icon_status, expected 200"
+done
 
 section "static.assets"
 # /assets/* 是 Vite 构建的内容哈希产物, 但 dsh 自己不给这棵树发任何缓存头
@@ -682,7 +689,7 @@ origin_cross="$(curl -sS -b "$cookie_jar" -o /dev/null -w '%{http_code}' \
 section "plugin.install"
 # 容器适配插件(container/plugin/)必须随镜像安装。镜像不再做构建期后处理
 # (抽图 / minify / 重算 build record 都已删除), 因此只需 host 与 overlay 两个文件。
-"$DOCKER" exec "$cid" sh -c 'test -f /opt/dsh-container-plugin/index.js && test -f /opt/dsh-container-plugin/overlay.yml' \
+"$DOCKER" exec "$cid" sh -c 'test -f /opt/dsh-container-plugin/index.js && test -f /opt/dsh-container-plugin/overlay.yml && test -f /opt/dsh-container-plugin/lib/client.js && test -f /opt/dsh-container-plugin/lib/assets/container-adapt-icon-light.svg && test -f /opt/dsh-container-plugin/lib/assets/container-adapt-icon-dark.svg' \
   || die "container-adapt plugin files missing in the image"
 
 section "sandbox.landlock"
