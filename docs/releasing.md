@@ -2,7 +2,9 @@
 
 ## Image tags
 
-Each release pushes one multi-platform image (Linux `amd64` + `arm64`) with three tags:
+Each release pushes one multi-platform image (Linux `amd64` + `arm64`) to
+`ghcr.io/niyueee/dsh-container` and mirrors the same manifest list to
+`docker.io/niyueee/dsh-container`, with three tags in both registries:
 
 | Tag | Source | Description |
 |---|---|---|
@@ -12,6 +14,10 @@ Each release pushes one multi-platform image (Linux `amd64` + `arm64`) with thre
 
 The version tag keeps the full `dsh-` prefix and is not published as a bare `v*` tag, so it never
 collides with older container-image tags such as `v0.2.2`.
+
+GHCR is the canonical registry named by the in-image provenance stamp. The Docker Hub copy is
+published from the same smoke-tested platform digests, not rebuilt; see
+[Docker Hub mirror](#docker-hub-mirror-docker_pat).
 
 A `<commit-sha>` tag points at one digest; it does not make a rebuild bit-identical. The in-image
 toolchain floats by design (see [build.md](build.md#toolchain-versions-float-by-design)), so
@@ -53,22 +59,39 @@ build    matrix: amd64 + arm64 on native runners, each pushed BY DIGEST (no tag 
 smoke    smoke.yml: both architectures, tests/smoke.sh, pure gate → ok
   │
 publish  create the missing git tag (backfill only, after smoke)
-         imagetools create → :<tag> + :<sha> (+ :latest when newest)
+         imagetools create → GHCR :<tag> + :<sha> (+ :latest when newest)
          assert the merged manifest lists both real platforms (attestations ignored)
+         imagetools create → Docker Hub with the same :<tag> + :<sha> (+ :latest when newest)
+         assert the Docker Hub platform digests equal GHCR's
          assert :latest did not move for a non-newest tag
          gh release create/edit (--latest=false for a non-newest tag) → close the tracker issue
 ```
 
 The smoke run pulls **the exact digests that are about to be merged**, so the tested artifact is the
-published one. `smoke.yml` never pushes, tags, or comments; it only reports `ok`.
+published one. The Docker Hub mirror reuses those platform digest references and is asserted to serve
+the same per-platform digests as GHCR before the Release is created. `smoke.yml` never pushes, tags,
+or comments; it only reports `ok`.
 
 Failures do not leave a half-published tag behind: when no image tag was created, the `finalize` job
 deletes the git tag (after confirming it still points at the same commit and that `:<tag>` does not
 exist in GHCR). Once the image tag exists, the tag is kept and only the missing Release is reported.
+The orphan check deliberately looks at GHCR only, which is always written first: a Docker Hub mirror
+failure keeps the git tag and the GHCR image, and a repair dispatch re-pushes both registries.
 
 The workflow is idempotent: re-running it for the same tag re-merges the same digests and edits the
 existing Release. It refuses tags older than the newest `dsh-v*` tag on the push path, leaving them
 in place; the repair and backfill dispatches are the explicit overrides for existing older tags.
+
+### Docker Hub mirror (`DOCKER_PAT`)
+
+Every publish mirrors its image to Docker Hub as `docker.io/niyueee/dsh-container`. The publish job
+logs in with the repository owner's namespace (lowercased) and the `DOCKER_PAT` repository secret, a
+Docker Hub personal access token with **Read & Write** permission. The guard job fails before the
+build when the secret is missing, so a release cannot silently become GHCR-only. A Docker Hub
+repository is created on the first push using the namespace's default privacy; set that default to
+public (or make the repository public afterwards) so users and the README badge can pull from it.
+`maintenance.yml` still prunes GHCR only; Docker Hub image versions are not pruned by this
+repository.
 
 ### Gates
 
@@ -103,7 +126,8 @@ below (the pre-toolchain-layout cleanup commands).
 For a tag build, one version string flows through the whole release:
 
 - upstream dsh tag `dsh-v0.2.1-rc.2` → release page `dsh-v0.2.1-rc.2` → image tag
-  `ghcr.io/niyueee/dsh-container:dsh-v0.2.1-rc.2`
+  `ghcr.io/niyueee/dsh-container:dsh-v0.2.1-rc.2` (mirrored as
+  `docker.io/niyueee/dsh-container:dsh-v0.2.1-rc.2`)
 - `Containerfile` checks out that same tag before `pnpm install` / `pnpm run build:official`
 - OCI label `org.opencontainers.image.version` = `dsh-v0.2.1-rc.2`, via the `BUILD_VERSION`
   build arg (`latest` for non-release builds, which are never published)
@@ -213,9 +237,9 @@ A failed backfill never creates the git tag before smoke passes, so re-dispatchi
 
 ### Repairing a published image tag
 
-A GHCR image tag can be lost while its git tag and GitHub Release stay intact, for example when a
-registry cleanup deletes the per-platform manifests of a multi-arch index. The release can be rebuilt
-from the same upstream commit through the workflow's manual dispatch:
+An image tag in GHCR or Docker Hub can be lost while its git tag and GitHub Release stay intact, for
+example when a registry cleanup deletes the per-platform manifests of a multi-arch index. The release
+can be rebuilt from the same upstream commit through the workflow's manual dispatch:
 
 ```bash
 gh workflow run publish.yml --repo niyueee/dsh-container -f tag=dsh-v0.2.2-rc.5
@@ -227,9 +251,9 @@ A dispatch run differs from a tag push on purpose:
   pushed ref; the tag must already exist and match `dsh-v*`, otherwise the run fails closed;
 - the build checks out **the tag's own commit** (resolved by the guard) instead of the branch the
   dispatch was started from;
-- `:<tag>` and `:<sha>` are re-merged, `:latest` moves only when the repaired tag already is the
-  newest, the Release is left untouched, and `finalize` is disabled so a failed repair can never
-  delete the git tag.
+- `:<tag>` and `:<sha>` are re-merged in both registries, `:latest` moves only when the repaired tag
+  already is the newest, the Release is left untouched, and `finalize` is disabled so a failed repair
+  can never delete the git tag.
 
 The rebuilt image is not the artifact that was originally released: the in-image toolchain floats
 (see [build.md](build.md#toolchain-versions-float-by-design)), so use it only to restore a tag that
@@ -325,3 +349,6 @@ done
   `latest`.
 - Deleting the **whole package** removes its settings too; after recreating the package, set its
   visibility in the GitHub package settings if public pulls are needed.
+
+These commands cover GHCR only. Docker Hub tags are not removed by `maintenance.yml` or by this
+cleanup recipe; delete them in Docker Hub (or through its API) when they are no longer needed.

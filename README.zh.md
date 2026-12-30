@@ -12,6 +12,7 @@
 [![Release](https://img.shields.io/github/v/tag/NIyueeE/dsh-container?filter=dsh-v*&label=release&sort=semver)](https://github.com/NIyueeE/dsh-container/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/NIyueeE/dsh-container/publish.yml?label=CI)](https://github.com/NIyueeE/dsh-container/actions/workflows/publish.yml)
 [![GHCR](https://img.shields.io/badge/ghcr.io-niyueee%2Fdsh--container-2088FF?logo=docker&logoColor=white)](https://github.com/NIyueeE/dsh-container/pkgs/container/dsh-container)
+[![Docker Hub](https://img.shields.io/badge/docker.io-niyueee%2Fdsh--container-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/niyueee/dsh-container)
 [![Upstream dsh](https://img.shields.io/github/v/tag/deepseek-ai/deepseek-harness?filter=dsh-v*&label=upstream%20dsh&sort=semver)](https://github.com/deepseek-ai/deepseek-harness)
 [![License](https://img.shields.io/github/license/NIyueeE/dsh-container)](LICENSE)
 

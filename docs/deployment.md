@@ -8,7 +8,7 @@ The Compose example also works on Docker Desktop for macOS and Windows.
 - Linux host (Docker Engine ≥ 24, or Podman ≥ 5.x for the Quadlet example; on 4.4.x every
   native key that needs 5.x has to become its `PodmanArgs=--security-opt ...` equivalent), or
   Docker Desktop for the Compose example
-- Access to `ghcr.io`
+- Access to `ghcr.io` or `docker.io` (the image is published to GHCR and mirrored to Docker Hub)
 - Port `3081` free (the exposed port; dsh itself listens on `127.0.0.1:3080` inside the container)
 - In-container rootless podman needs a host runtime that allows nested user namespaces and fuse
   (Docker's default seccomp profile may block it). The image side is fully configured; see
@@ -28,7 +28,9 @@ SameSite=Strict` session cookie, and the browser holds it. The network edge can 
 account/password login (`DSH_PROXY_USER`/`DSH_PROXY_PASSWORD`); see [security.md](security.md).
 
 Images are published by `dsh-v*` release tags that match upstream dsh tags; `:latest` points to
-the most recent release.
+the most recent release. The same image and tags are mirrored to Docker Hub as
+`docker.io/niyueee/dsh-container`; the examples pull GHCR, so replace the image reference if you
+prefer Docker Hub.
 
 - `compose.yaml` publishes the proxy on host loopback (`ports: ["127.0.0.1:3081:3081"]`), so it is
   reachable from the host itself and from a host-side reverse proxy, but not from other machines.
@@ -153,7 +155,8 @@ Practical maintenance:
 The running image does not contact the npm registry, and there is no boot-time dsh update to
 disable. The common agent CLI tools (`python3`, `rg`, `fd`, `ssh`, `zip`, ...) are built in, so a
 fresh container works without any runtime downloads. Build the image once from the desired upstream
-tag (pin `DSH_TAG`), then run it on hosts that only need access to `ghcr.io` for image pulls:
+tag (pin `DSH_TAG`), then run it on hosts that only need access to `ghcr.io` (or `docker.io`) for
+image pulls:
 
 ```bash
 podman build --format docker \

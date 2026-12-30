@@ -14,6 +14,8 @@ name: Publish
 #
 # 门禁顺序: guard(降级/幂等) → light(静态, 复用 ci.yml) → 双架构构建(按 digest 推送)
 #           → smoke(复用 smoke.yml, 双架构, 唯一重门) → 合并 manifest + Release(push/backfill)。
+# 双 registry: GHCR 是规范源; 同一批 smoke 过的平台 digest 由 DOCKER_PAT 镜像到 Docker Hub,
+#              Docker Hub 发布失败时不创建 Release(源仍是 GHCR 的 digest, 不重新构建)。
 # 失败: 镜像标签尚未产生的, 删除远端 tag(不留孤儿); 已产生的保留 tag 并报告。
 #
 # smoke 测试的就是随后要合并的两个 digest —— 测试物即发布物。
@@ -51,6 +53,8 @@ jobs:
     timeout-minutes: 10
     outputs:
       image: ${{ steps.resolve.outputs.image }}
+      dockerhub_image: ${{ steps.resolve.outputs.dockerhub_image }}
+      dockerhub_user: ${{ steps.resolve.outputs.dockerhub_user }}
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
       sha: ${{ steps.resolve.outputs.sha }}
@@ -61,6 +65,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
+      # Docker Hub 镜像源是发布的一部分: 缺 token 时在构建前就失败, 不能构建 + smoke
+      # 二十分钟后才发现只发出了 GHCR。token 的登录用户名由 guard 从仓库 owner 派生。
+      - name: Require the Docker Hub credential
+        env:
+          DOCKER_PAT: ${{ secrets.DOCKER_PAT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DOCKER_PAT:-}" ]; then
+            echo "DOCKER_PAT secret is not configured; publish mirrors every release to Docker Hub" >&2
+            exit 1
+          fi
 
       - name: Resolve and guard
         id: resolve
@@ -73,7 +89,10 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          image="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
+          image_path="$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/$image_path"
+          dockerhub_image="docker.io/$image_path"
+          dockerhub_user="${image_path%%/*}"
           version="${NEW_TAG#dsh-v}"
           [[ "$NEW_TAG" =~ ^dsh-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
             || { echo "unsupported tag: '$NEW_TAG' (expected dsh-vX.Y.Z[-prerelease])" >&2; exit 1; }
@@ -136,6 +155,8 @@ jobs:
 
           {
             echo "image=$image"
+            echo "dockerhub_image=$dockerhub_image"
+            echo "dockerhub_user=$dockerhub_user"
             echo "tag=$NEW_TAG"
             echo "version=$version"
             echo "sha=$sha"
@@ -152,6 +173,7 @@ jobs:
             echo "| trigger | \`$TRIGGER\` |"
             echo "| tag | \`$NEW_TAG\` |"
             echo "| commit | \`$sha\` |"
+            echo "| Docker Hub mirror | \`$dockerhub_image\` |"
             echo "| refused (older than newest) | \`$refused\` |"
             echo "| create git tag after smoke | \`$create_tag\` |"
             echo "| create/update Release | \`$release\` |"
@@ -292,7 +314,7 @@ jobs:
     needs: [guard, build-refs, smoke]
     if: needs.smoke.outputs.ok == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30 # GHCR 合并 + Docker Hub 跨 registry 复制 + Release
     permissions:
       contents: write # 创建 Release、backfill 补建 tag、关闭 tracker issue
       packages: write # 写入多架构 manifest
@@ -309,6 +331,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 第二个 registry 只用 DOCKER_PAT; 不把 GHCR 的 GITHUB_TOKEN 用作 Docker Hub 凭据。
+      - name: Log in to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: docker.io
+          username: ${{ needs.guard.outputs.dockerhub_user }}
+          password: ${{ secrets.DOCKER_PAT }}
 
       # backfill 的 tag 只在构建 + smoke 都通过后才补建; 先建 tag 再合并镜像,
       # 避免出现"镜像 tag 已存在但 git tag 不存在"的无锚发布。若之后合并/Release
@@ -393,6 +423,60 @@ jobs:
           echo "platforms: $platforms (attestations: $attestations)"
           [ "$platforms" = "linux/amd64,linux/arm64" ] \
             || { echo "merged manifest platforms are '$platforms', expected linux/amd64,linux/arm64" >&2; exit 1; }
+
+      # GHCR 是规范源, Docker Hub 是同一份 manifest 的镜像: 源仍是已经 smoke 过的
+      # GHCR digest, 不重新构建。放在 GHCR 合并与校验之后, finalize 的孤儿标签判定
+      # 才仍然只看 GHCR, 不会出现"Docker Hub 有 tag 但 git tag 被删"的半发布。
+      - name: Mirror the multi-arch manifest to Docker Hub
+        env:
+          DOCKERHUB_IMAGE: ${{ needs.guard.outputs.dockerhub_image }}
+          NEW_TAG: ${{ needs.guard.outputs.tag }}
+          SHA: ${{ needs.guard.outputs.sha }}
+          IS_LATEST: ${{ steps.merge.outputs.is_latest }}
+          REF_AMD64: ${{ needs.build-refs.outputs.amd64 }}
+          REF_ARM64: ${{ needs.build-refs.outputs.arm64 }}
+        run: |
+          set -euo pipefail
+          latest_digest() {
+            docker buildx imagetools inspect "$1:latest" 2>/dev/null \
+              | sed -n 's/^Digest:[[:space:]]*//p' | head -n1 || true
+          }
+          latest_before="$(latest_digest "$DOCKERHUB_IMAGE")"
+          refs=(-t "$DOCKERHUB_IMAGE:$NEW_TAG" -t "$DOCKERHUB_IMAGE:$SHA")
+          if [ "$IS_LATEST" = "true" ]; then
+            refs+=(-t "$DOCKERHUB_IMAGE:latest")
+          else
+            echo "not the newest tag; leaving Docker Hub :latest untouched" >&2
+          fi
+          docker buildx imagetools create "${refs[@]}" "$REF_AMD64" "$REF_ARM64"
+          if [ "$IS_LATEST" != "true" ] && [ -n "$latest_before" ]; then
+            latest_after="$(latest_digest "$DOCKERHUB_IMAGE")"
+            [ "$latest_before" = "$latest_after" ] \
+              || { echo ":latest in $DOCKERHUB_IMAGE moved from $latest_before to $latest_after while publishing non-newest $NEW_TAG" >&2; exit 1; }
+            echo ":latest in $DOCKERHUB_IMAGE still points at $latest_after"
+          fi
+
+      # 镜像不是"再构建一次": 逐平台 digest 必须与 GHCR 完全一致, 证明两台 registry
+      # 提供的是同一批 smoke 过的 manifest, 而不是恰好同名的另一份构建。
+      - name: Assert the Docker Hub mirror matches GHCR
+        env:
+          IMAGE: ${{ needs.guard.outputs.image }}
+          DOCKERHUB_IMAGE: ${{ needs.guard.outputs.dockerhub_image }}
+          NEW_TAG: ${{ needs.guard.outputs.tag }}
+        run: |
+          set -euo pipefail
+          platform_digests() {
+            docker buildx imagetools inspect --raw "$1:$NEW_TAG" \
+              | jq -r '[.manifests[]? | select(.platform.os != "unknown")
+                       | "\(.platform.os)/\(.platform.architecture)=\(.digest)"] | sort | join("\n")'
+          }
+          ghcr="$(platform_digests "$IMAGE")"
+          hub="$(platform_digests "$DOCKERHUB_IMAGE")"
+          [ -n "$ghcr" ] || { echo "GHCR $NEW_TAG has no platform manifests" >&2; exit 1; }
+          [ "$ghcr" = "$hub" ] \
+            || { echo "Docker Hub mirror differs from GHCR:" >&2; printf 'GHCR:\n%s\nDocker Hub:\n%s\n' "$ghcr" "$hub" >&2; exit 1; }
+          echo "Docker Hub mirror has the same platform manifests as GHCR:"
+          printf '%s\n' "$ghcr"
 
       # repair 不动 Release: 它本来就存在, 而且重建的产物和最初那条 Release 不是同一份。
       # backfill 需要创建/更新 Release, 并按 is_latest 决定是否动 Release "Latest"。

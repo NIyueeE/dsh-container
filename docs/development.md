@@ -45,11 +45,14 @@ justfile                 # build / debug / restart / test / lint recipes
 .github/workflows/
   ci.yml                 # light gate (static, cached TypeScript toolchain) on push/PR; heavy gate on main when the diff hits the runtime surface
   smoke.yml              # the only heavy gate: builds/pulls both architectures and runs tests/smoke.sh
-  publish.yml            # tag-triggered publish: guard -> light -> build matrix (both arches by digest) -> digest refs -> smoke -> Release; plus manual repair (existing tag) and latest-safe backfill dispatches
+  publish.yml            # tag-triggered publish: guard -> light -> build matrix (both arches by digest) -> digest refs -> smoke -> GHCR merge -> Docker Hub mirror -> Release; plus manual repair (existing tag) and latest-safe backfill dispatches
   upstream-tag.yml       # 30-min watcher: reports skipped tags + publish health, opens the tracker issue and pushes the tag (RELEASE_PAT)
   maintenance.yml        # weekly cache + multi-arch-aware image version cleanup, then a resolve check
   pat-trigger-probe.yml  # on-demand verification that RELEASE_PAT's push triggers workflows
 ```
+
+Required repository secrets: `DOCKER_PAT` for the Docker Hub mirror in `publish.yml` (the guard fails
+early when it is absent), and `RELEASE_PAT` for the watcher's tag push.
 
 ## Validation checklist
 

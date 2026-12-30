@@ -6,9 +6,9 @@ upstream constraints behind them, and the conventions that keep docs and example
 ## What this repository is
 
 A container image for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`), built
-on `debian:13-slim` and published to GHCR as `ghcr.io/niyueee/dsh-container`; users pull it and run it
-with Docker/Podman. The published image is the product; the git tag that triggers a build is only a
-release label.
+on `debian:13-slim` and published to GHCR as `ghcr.io/niyueee/dsh-container`, mirrored to Docker Hub
+as `docker.io/niyueee/dsh-container`; users pull it and run it with Docker/Podman. The published image
+is the product; the git tag that triggers a build is only a release label.
 
 **The image follows upstream's newest `dsh-v*` tag.** There is no version floor in the build;
 `tests/smoke.sh` decides which tags may be published. A missed intermediate tag can be backfilled
@@ -26,7 +26,7 @@ explicitly through the latest-safe `publish.yml` dispatch.
 | `Containerfile` | Image build: Debian slim base, Node 24 + pnpm, static `landlock-run`, image-owned rust/uv toolchain, podman/crun/Caddy/gh, baked agent CLI + diagnostics tools, source-built dsh (`/opt/deepseek-harness`), entrypoint |
 | `container/` | `entrypoint.sh`, the `dsh-web` supervisor, `dsh-restart.sh`, `healthcheck.sh`, `proxy-auth.mts` + `proxy-auth-brand.mts` (the proxy login page and session check, TypeScript, a separate process), and `plugin/`: the single in-process adaptation point (launch token, hidden settings-document button, Plugins card; no build-time post-processing) |
 | `tests/` | `smoke.sh` (**the only heavy gate**, fails closed), `validate-static.sh` (single-source light gate), `validate-docs.py`, `plugin-unit.mjs`, `proxy-auth-unit.mts`, the shared semver helpers |
-| `.github/workflows/` | `ci.yml` (light gate + heavy admission), `smoke.yml` (**the only heavy gate**; never tags, pushes, comments, or writes the repository), `publish.yml` (`push: tags: ['dsh-v*']` is the **only** automatic release trigger; `workflow_dispatch` repairs or backfills), `upstream-tag.yml` (30-minute watcher), `maintenance.yml` |
+| `.github/workflows/` | `ci.yml` (light gate + heavy admission), `smoke.yml` (**the only heavy gate**; never tags, pushes, comments, or writes the repository), `publish.yml` (`push: tags: ['dsh-v*']` is the **only** automatic release trigger; mirrors the same manifest list to Docker Hub with `DOCKER_PAT`; `workflow_dispatch` repairs or backfills), `upstream-tag.yml` (30-minute watcher), `maintenance.yml` |
 | `docs/`, `examples/` | User-facing guides (English) and the Compose/Quadlet deployment examples; per-file roles in [docs/development.md](docs/development.md#directory-structure) |
 
 **Never prune untagged image versions with `actions/delete-package-versions`**: a multi-arch image keeps
@@ -134,6 +134,11 @@ follow its [update protocol](docs/upstream-contract.md#update-protocol) (documen
 - **`latest` follows semver, not publish time**: `:latest` and the GitHub Release "Latest" move only when the
   published tag is the semver-newest `dsh-v*`; a repair or backfill of an older tag leaves both untouched, and
   `publish.yml` asserts that for `:latest`, the merged manifest, and the Release.
+- **GHCR is canonical; Docker Hub mirrors the same manifest list**: `publish.yml` merges the
+  smoke-tested platform digests into GHCR first, then pushes those same digests to
+  `docker.io/niyueee/dsh-container` with `DOCKER_PAT` and asserts the per-platform digests match. The
+  guard fails before building when `DOCKER_PAT` is missing; Docker Hub creates the repository on the
+  first push with the namespace's default privacy; `maintenance.yml` prunes GHCR only.
 - One accepted ambiguity: the `:<commit-sha>` alias comes from the release commit, so releases from the same
   commit share it and the newer one takes it. Do not redesign the alias without a user decision.
 
