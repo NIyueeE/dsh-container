@@ -5,7 +5,8 @@
 //   2. Config 是 Standard Schema 校验器: 默认值/覆写生效, 非法输入被拒;
 //   3. 日志走 ctx.logger, 且自接的 exporter 只放行本插件自己的行
 //      (本 profile 没有任何 console exporter, 少了它就等于没有日志);
-//   4. settings/describe 被包裹成 hasDocument:false;
+//   4. settings/describe 被包裹成 hasDocument:false(settingsController 经 ctx.inject
+//      延迟挂载, 不是插件激活前提);
 //   5. 插件不注册任何 Web 路由(客户端资源由上游自己提供);
 //   6. 客户端 half 真正执行: 注册 dsh.client/plugins.item 卡片并渲染文案。
 // 端到端效果(真实 dsh / 真实浏览器)由 tests/smoke.sh 在镜像里断言。
@@ -23,6 +24,7 @@ function createStubContext() {
   const exporters = []
   const logs = []
   const listeners = []
+  const injected = []
   const ctx = {
     webServer: {
       register: (route) => {
@@ -31,6 +33,11 @@ function createStubContext() {
       },
     },
     settingsController: { describe: () => ({ hasDocument: true }) },
+    inject: (deps, callback) => {
+      injected.push(deps)
+      callback(ctx)
+      return () => {}
+    },
     on: (event, listener) => {
       const entry = { event, listener }
       listeners.push(entry)
@@ -51,7 +58,7 @@ function createStubContext() {
       return disposer
     },
   }
-  return { ctx, effects, registrations, exporters, logs, listeners }
+  return { ctx, effects, registrations, exporters, logs, listeners, injected }
 }
 
 /** 等插件异步写出 token 文件并返回内容(写失败时保持空串)。 */
@@ -82,10 +89,10 @@ function emitEntryUrl(listener, urls) {
 
 const scratch = await mkdtemp(join(tmpdir(), 'dsh-plugin-unit-'))
 
-const { ctx, registrations, exporters, logs, listeners } = createStubContext()
+const { ctx, registrations, exporters, logs, listeners, injected } = createStubContext()
 const plugin = await import('../container/plugin/index.js')
 assert.equal(plugin.name, 'dsh-container-adapt', 'plugin name changed')
-assert.deepEqual(plugin.inject, ['webServer', 'settingsController'], 'plugin inject list changed')
+assert.deepEqual(plugin.inject, ['webServer'], 'plugin inject list changed')
 
 // 客户端 half: 让插件出现在 Plugins 页的“内置插件配置”, 并保持可发现。
 const packageFile = new URL('../container/plugin/package.json', import.meta.url)
@@ -206,6 +213,7 @@ assert.deepEqual(raceFiles.filter(name => name.endsWith('.tmp')), [], 'atomic to
 assert.deepEqual(registrations, [], 'the plugin must not register Web routes')
 
 // settings/describe 包装(遮蔽实例方法)与日志走 ctx.logger。
+assert.deepEqual(injected, [['settingsController']], 'settingsController must be injected through ctx.inject')
 assert.equal(ctx.settingsController.describe().hasDocument, false, 'describe must report no local document')
 assert.ok(logs.some(([, message]) => String(message).includes('describe wrapped')), 'wrap must be logged through ctx.logger')
 assert.ok(logs.some(([, message]) => String(message).includes('launch token written')), 'token write must be logged through ctx.logger')

@@ -11,7 +11,8 @@
 // 构建期没有后处理: 上游自己压缩客户端产物, 并把客户端图片 emit 成真实文件
 // (由 /plugins/<包名>/assets/<内容哈希> 提供), 所以这里只剩进程内适配。
 //
-// 遵循上游插件规范: 导出 name/inject/apply/Config; 只用 inject 声明过的服务;
+// 遵循上游插件规范: 导出 name/inject/apply/Config; 所有服务依赖都经 Cordis 注入
+// (静态 inject 或 ctx.inject, 后者让 token 写入不因设置服务缺席而停摆);
 // 日志走 ctx.logger; 实例级可变参数是 Config 字段(从 overlay 条目的 config
 // 传入), 不读环境变量。
 //
@@ -47,9 +48,10 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 export const name = 'dsh-container-adapt'
-// webServer 是 token 的唯一来源(webserver/entry-url 由它 emit), 也把插件限制在
-// 有 Web 服务的 profile; settingsController 是第 2 项职责的落点。
-export const inject = ['webServer', 'settingsController']
+// webServer 是 token 事件的来源, 也把插件限制在有 Web 服务的 profile;
+// settingsController 是第 2 项职责的落点, 但不是激活前提 —— token 写入是登录
+// 链路的关键路径, 由 ctx.inject 在服务就绪时单独挂载, 不与第 2 项职责同生共死。
+export const inject = ['webServer']
 
 /**
  * launch token 状态文件所在目录: 默认值与 `container/dsh-web.sh` 的 `RUNTIME_DIR`
@@ -95,7 +97,7 @@ export const Config = {
   },
 }
 
-/** token 取用/写入的重试次数与间隔(覆盖入口事件晚到与写盘瞬时失败)。 */
+/** 写盘的重试次数与间隔: 只覆盖写盘瞬时失败; token 在事件处理时一次提取。 */
 const WRITE_RETRIES = 5
 const WRITE_RETRY_DELAY_MS = 500
 
@@ -139,23 +141,19 @@ function tokenFromEntryUrls(entries) {
 }
 
 /**
- * 把 launch token 原子写入状态文件。读 token 与写盘放在同一个重试循环里:
- * 入口 URL 事件可能晚于插件激活, 写盘也可能遇到瞬时错误, 两者都不该让
- * dsh-web 空等 120s 后 fail-fast。
+ * 把已提取的 launch token 原子写入状态文件。只重试写盘: 入口事件触发时
+ * entries 已经完整(见 tokenFromEntryUrls), 提取失败再等也不会变, 由后续事件
+ * 或 dsh-web 的有界等待处理。
  * @param ctx - 插件上下文(日志走 ctx.logger)。
  * @param tokenFile - launch token 状态文件路径。
- * @param readToken - 每轮重试重新取 token 的函数。
+ * @param token - 从入口 URL 提取的 launch token。
  * @param source - 取 token 的上游来源, 只用于日志。
  * @returns 是否已成功写入。
  */
-async function writeLaunchToken(ctx, tokenFile, readToken, source) {
+async function writeLaunchToken(ctx, tokenFile, token, source) {
   let lastError
   for (let attempt = 1; attempt <= WRITE_RETRIES; attempt += 1) {
     try {
-      const token = readToken()
-      if (token === undefined) {
-        throw new Error(`${source} did not yield a URL-safe launch token`)
-      }
       await writeFileAtomically(tokenFile, token)
       ctx.logger.info(`launch token written for the proxy login redirect (${source})`)
       return true
@@ -211,7 +209,7 @@ function exportOwnLogs(ctx) {
  * 而不是靠实例属性缓存。上游一旦给出配置开关/headless 兜底, 这里就删掉
  * (docs/upstream-contract.md § Simplification triggers)。
  *
- * @param controller - settingsController 服务实例(dsh-web profile 必有;
+ * @param controller - settingsController 服务实例(经 ctx.inject 在服务就绪时传入;
  *    缺失时静默跳过, 不阻塞插件其余职责)。
  * @param logger - 插件 ctx 的 logger。
  */
@@ -236,19 +234,30 @@ export function apply(ctx, config) {
   //    事件来(可能晚于插件激活); 取到一次即不再重复写。
   const tokenFile = join(config.runtimeDir, TOKEN_FILENAME)
   let tokenWritten = false
-  const adoptToken = (readToken, source) => {
-    if (tokenWritten) return
-    void writeLaunchToken(ctx, tokenFile, readToken, source).then((written) => {
+  const adoptToken = (token, source) => {
+    void writeLaunchToken(ctx, tokenFile, token, source).then((written) => {
       if (written) tokenWritten = true
     })
   }
   ctx.on('webserver/entry-url', (_baseUrl, entries) => {
     // entries 在 emit 返回后才完整, 见 tokenFromEntryUrls()。
-    queueMicrotask(() => { adoptToken(() => tokenFromEntryUrls(entries), 'webserver/entry-url') })
+    queueMicrotask(() => {
+      if (tokenWritten) return
+      const token = tokenFromEntryUrls(entries)
+      if (token === undefined) {
+        ctx.logger.error('launch token write failed: webserver/entry-url did not yield a URL-safe launch token')
+        return
+      }
+      adoptToken(token, 'webserver/entry-url')
+    })
   })
 
   // 2) 隐藏"打开配置文件"按钮: 上游把 hasDocument 当作"本地文档可用"信号,
   //    只有它为真时 SettingsDocumentAction 才渲染。容器无桌面且该操作无
   //    headless 兜底, 因此包 controller 实例的 describe(见文件头"上游核对")。
-  forceNoSettingsDocument(ctx.settingsController, ctx.logger)
+  //    用 ctx.inject 延迟挂载: settingsController 缺席或改名时, 本插件仍能完成
+  //    登录链路, 不把 token 写入和设置页 UI 绑在同一个激活条件上。
+  ctx.inject(['settingsController'], (scope) => {
+    forceNoSettingsDocument(scope.settingsController, ctx.logger)
+  })
 }

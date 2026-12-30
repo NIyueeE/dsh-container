@@ -58,8 +58,8 @@ and fails unless every remaining tag and child manifest resolves (`validate-stat
    exec` shells; host requirements (nested user namespaces, `/dev/fuse` + `/dev/net/tun`, unmasked `/proc`) are in
    [docs/in-container-podman.md](docs/in-container-podman.md).
 5. Run the stack through `dsh-web`: `dsh web` on `127.0.0.1:$DSH_WEB_PORT` with the plugin overlay (`dsh
-   --patch …/overlay.yml --profile web …`; the `web` alias rejects parent flags, so the root `--profile web`
-   form is required), then Caddy on `0.0.0.0:3081`, which **preserves the browser `Host`/`Origin`** and forwards
+   --patch …/overlay.yml --profile web …`; launcher flags must precede the app's flags, so `--patch` and
+   `--profile` stay first), then Caddy on `0.0.0.0:3081`, which **preserves the browser `Host`/`Origin`** and forwards
    to dsh without rewriting headers or injecting cookies. The plugin writes the launch token to
    `/tmp/dsh-caddy/launch-token`; `dsh-web` waits only for that file, then regenerates the Caddyfile and
    `caddy reload`s only when the token rotated (content change, not mtime; issue #12). The Caddyfile lives in

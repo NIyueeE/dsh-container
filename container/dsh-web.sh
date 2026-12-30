@@ -3,7 +3,7 @@
 #   1. 启动 `dsh web`(输出写入日志文件并 tail 镜像到 stdout, 容器日志仍可见),
 #      退出/崩溃后自动重新拉起; 配合 `dsh-restart` 可在容器内部重启 dsh web。
 #      启动命令挂载镜像自带的容器适配插件 overlay(--patch, launcher flag,
-#      必须位于 `web` 之前): 插件把 launch token 写到 /tmp/dsh-caddy/launch-token,
+#      必须排在 app flag 之前): 插件把 launch token 写到 /tmp/dsh-caddy/launch-token,
 #      Caddy 用它把浏览器首次访问 302 到 /?token=...; 浏览器自己从 dsh 拿到
 #      HttpOnly/SameSite=Strict 会话 cookie —— 容器不注入 cookie, 也不改写
 #      Host/Origin。
@@ -254,8 +254,9 @@ trap cleanup TERM INT EXIT
 # --- dsh web 启动 -------------------------------------------------------------
 # 输出重定向到日志文件再 tail 镜像到 stdout: 容器日志仍能看到 dsh web 的
 # 全部输出(含一次性登录 token 与报错)。启动命令用 launcher 根 flag 组合
-# `--patch <overlay> --profile web`(注意: `web` 别名会拒绝父级 --patch,
-# 见上游 args.ts rejectParentOptions —— 必须用 --profile web 形式)。
+# `--patch <overlay> --profile web`: launcher 自己的 flag 必须排在 app flag 之前,
+# 第一个它不认识的 token 之后的内容原样交给 app(见上游 apps/cli/src/args.ts);
+# `web` 简写当前也接受 --patch(旧的 rejectParentOptions 检查已不存在)。
 # --public-url / --trusted-host 只在 web profile 上有效, 放在 --profile web 之后。
 start_dsh_web() {
   : > "$LOG"
