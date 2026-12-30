@@ -23,7 +23,7 @@ tests/
   proxy-auth-unit.mts    # proxy auth contract on a temporary unix socket (login page, sessions, Basic, next validation, throttling)
   validate-static.sh     # single-source light gate (shellcheck, plugin, proxy-auth type-check + unit test, docs, compose/quadlet) used by CI + publish + just lint; provisions typescript/@types/node on first run
   validate-workflows.sh  # actionlint + zizmor in digest-pinned containers
-  validate-docs.py       # doc link resolution + README/README.zh parity
+  validate-docs.py       # doc link/image resolution + README/README.zh parity
   semver.mjs             # shared semver key for dsh-v* tags
   newest-upstream.mjs    # newest dsh-v* tag from stdin (shared key; the Containerfile's `latest` default)
   newest-tag.mjs         # semver-aware "is this the newest dsh-v* tag" helper (publish downgrade guard)
@@ -88,11 +88,14 @@ with root. Run an isolated second instance so the live one keeps serving:
 
 ```sh
 # isolated instance: own HOME/DSH_HOME, own launch-token directory via the overlay's
-# `config.runtimeDir`, never the live /tmp/dsh-caddy
-cat > /tmp/plugin-test-overlay.yml <<'YAML'
+# `config.runtimeDir`, never the live /tmp/dsh-caddy. Run from the repository root and
+# mount the working-tree plugin, not the /opt/dsh-container-plugin copy baked into the
+# image, so source changes are what the browser sees.
+PLUGIN="$(pwd)/container/plugin/index.js"
+cat > /tmp/plugin-test-overlay.yml <<YAML
 - insert:
     - id: dsh-container-adapt
-      name: /opt/dsh-container-plugin/index.js
+      name: $PLUGIN
       config:
         runtimeDir: /tmp/dsh-plugin-test
 YAML

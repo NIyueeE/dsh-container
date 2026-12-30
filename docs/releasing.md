@@ -97,7 +97,7 @@ repository.
 
 | Gate | Defined in | What it proves | Cost |
 |---|---|---|---|
-| light | `ci.yml` / `light` | shellcheck, plugin contract, docs links/parity, actionlint + zizmor, compose/quadlet, and no image is built | ~1.5 min |
+| light | `ci.yml` / `light` | shellcheck, plugin contract, docs links/images/parity, actionlint + zizmor, compose/quadlet, and no image is built | ~1.5 min |
 | heavy | `smoke.yml` | the image actually runs: login redirect, session cookie, `/api` fence, plugin boot row and client payload, telemetry default, provenance/OCI labels/platform, both architectures | ~20 min, 2 builds |
 
 `main` pushes always run the light gate and run the heavy gate only when the diff touches the

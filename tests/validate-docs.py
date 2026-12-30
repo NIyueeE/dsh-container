@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""文档静态校验: 相对链接可解析 + README/README.zh 结构对齐。
+"""文档静态校验: 相对链接与 HTML 图片可解析 + README/README.zh 结构对齐。
 
 从 CI 的内联步骤抽出, 使同一套判据可以在轻门里本地运行
 (`python3 tests/validate-docs.py`, 或经 `just lint`), 不必推 CI 才知道文档坏了。
@@ -9,7 +9,8 @@
 
 判据(与原内联步骤逐条一致):
   links   仓库根 *.md 与 docs/*.md 里的相对链接必须能在仓库内解析
-          (跳过 http/https/mailto 与纯锚点)。
+          (跳过 http/https/mailto 与纯锚点); Markdown 里的 HTML img/src 与
+          source/srcset 资源路径同样必须存在。
   parity  README.md 与 README.zh.md 的标题数、链接数、代码围栏数必须相等 ——
           README.md 是唯一真源, 中文版只译散文(见 AGENTS.md)。
 
@@ -29,12 +30,27 @@ def check_links() -> list[str]:
     """返回相对链接无法解析的 "文件: 链接" 列表。"""
     bad: list[str] = []
     for md in sorted(list(ROOT.glob("*.md")) + list(ROOT.glob("docs/*.md"))):
-        for link in re.findall(r"\]\(([^)#]+)", md.read_text(encoding="utf-8")):
-            if link.startswith(("http", "mailto:", "#")):
+        text = md.read_text(encoding="utf-8")
+        links = re.findall(r"\]\(([^)#]+)", text)
+        links.extend(html_asset_sources(text))
+        for link in links:
+            if link.startswith(("http", "mailto:", "#", "data:")):
                 continue
             if not (md.parent / link).exists():
                 bad.append(f"{md.relative_to(ROOT)}: {link}")
     return bad
+
+
+def html_asset_sources(text: str) -> list[str]:
+    """返回 HTML img[src] 与 source[srcset] 引用的相对资源路径。"""
+    sources: list[str] = []
+    for attr, value in re.findall(r'<(?:img|source)\b[^>]*?\b(src|srcset)="([^"]*)"', text):
+        if attr == "srcset":
+            candidates = [part.strip().split()[0] for part in value.split(",") if part.strip()]
+        else:
+            candidates = [value.strip()] if value.strip() else []
+        sources.extend(candidates)
+    return sources
 
 
 def check_parity() -> list[str]:

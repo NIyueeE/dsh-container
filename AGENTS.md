@@ -212,7 +212,7 @@ locally plus, on the first run, the npm registry for the TypeScript pair (both f
 
 1. `just lint` (`tests/validate-static.sh --no-runtime`): shell syntax, `shellcheck`, plugin contract + JS syntax,
    proxy auth strict type-check (`tsc`, `tsconfig.json`) and unit test,
-   docs links/parity, removed auto-update remnants (CI runs it without `--no-runtime`, adding compose/quadlet).
+   docs links/images/parity, removed auto-update remnants (CI runs it without `--no-runtime`, adding compose/quadlet).
    `shellcheck --severity=warning` must be zero output; annotate a false positive with `# shellcheck disable=`.
 2. `just lint-workflows`: actionlint and zizmor must both be zero output. Do not silence workflow errors; use
    env indirection for untrusted `${{ ... }}` values instead of inline interpolation.
