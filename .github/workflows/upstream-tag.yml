@@ -229,7 +229,10 @@ jobs:
                 run_status="$(jq -r '.status // empty' <<<"${run:-null}")"
                 run_url="$(jq -r '.html_url // "none"' <<<"${run:-null}")"
                 global_status="$(jq -r '[.workflow_runs[]?] | sort_by(.created_at) | last | .status // empty' <<<"$runs_json")"
-                pushed_at="$(gh api "repos/$SELF_REPO" --jq .pushed_at 2>/dev/null || true)"
+                pushed_at=""
+                if value="$(gh api "repos/$SELF_REPO" --jq .pushed_at 2>/dev/null)"; then
+                  pushed_at="$value"
+                fi
                 tag_created="$(find_issue_created "New upstream dsh release available: $self_tag")"
                 push_recent=false
                 if [ -n "$pushed_at" ] && [ "$(date -u -d "$pushed_at" +%s)" -gt "$(date -u -d '15 minutes ago' +%s)" ]; then

@@ -92,7 +92,12 @@ jobs:
           if tag_ref="$(gh api "repos/$REPO/git/ref/tags/$NEW_TAG" 2>/dev/null)"; then
             tag_sha="$(jq -r '.object.sha' <<<"$tag_ref")"
             if [ "$(jq -r '.object.type' <<<"$tag_ref")" = "tag" ]; then
-              tag_sha="$(gh api "repos/$REPO/git/tags/$tag_sha" --jq '.object.sha' 2>/dev/null || true)"
+              # 注解 tag 要解引用; API 失败时不能把错误 JSON 当成 sha。
+              if deref="$(gh api "repos/$REPO/git/tags/$tag_sha" --jq '.object.sha' 2>/dev/null)"; then
+                tag_sha="$deref"
+              else
+                tag_sha=""
+              fi
             fi
           fi
 
@@ -318,11 +323,16 @@ jobs:
           SHA: ${{ needs.guard.outputs.sha }}
         run: |
           set -euo pipefail
-          existing="$(gh api "repos/$REPO/git/ref/tags/$NEW_TAG" 2>/dev/null || true)"
-          if [ -n "$existing" ]; then
+          # 404 时 gh api 会把错误 JSON 打到 stdout 并返回非零; 必须看退出码,
+          # 不能把 stdout 当"tag 已存在"。
+          if existing="$(gh api "repos/$REPO/git/ref/tags/$NEW_TAG" 2>/dev/null)"; then
             existing_sha="$(jq -r '.object.sha' <<<"$existing")"
             if [ "$(jq -r '.object.type' <<<"$existing")" = "tag" ]; then
-              existing_sha="$(gh api "repos/$REPO/git/tags/$existing_sha" --jq '.object.sha' 2>/dev/null || true)"
+              if deref="$(gh api "repos/$REPO/git/tags/$existing_sha" --jq '.object.sha' 2>/dev/null)"; then
+                existing_sha="$deref"
+              else
+                existing_sha=""
+              fi
             fi
             [ "$existing_sha" = "$SHA" ] \
               || { echo "tag $NEW_TAG already exists at $existing_sha, not $SHA; refusing to publish a mismatched release" >&2; exit 1; }
@@ -417,7 +427,10 @@ jobs:
           IS_LATEST: ${{ steps.merge.outputs.is_latest }}
         run: |
           set -euo pipefail
-          latest_before="$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          latest_before=""
+          if value="$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>/dev/null)"; then
+            latest_before="$value"
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             if [ "$IS_LATEST" = "true" ]; then
               gh release edit "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/release-body.md" --latest=true
@@ -432,7 +445,10 @@ jobs:
               --notes-file "$RUNNER_TEMP/release-body.md" --generate-notes --latest=false
           fi
           if [ "$IS_LATEST" != "true" ] && [ -n "$latest_before" ]; then
-            latest_after="$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>/dev/null || true)"
+            latest_after=""
+            if value="$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>/dev/null)"; then
+              latest_after="$value"
+            fi
             [ "$latest_before" = "$latest_after" ] \
               || { echo "Release Latest moved from $latest_before to $latest_after while publishing non-newest $TAG" >&2; exit 1; }
             echo "Release Latest remains $latest_after"
